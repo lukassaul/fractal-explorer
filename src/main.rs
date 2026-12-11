@@ -10,6 +10,13 @@
 //!   ctrl  + drag      tilt the other way              (rotations e0-e3, e1-e2)
 //!   right-click       jump to the orthogonal plane through that point
 //!                     (C^2: Mandelbrot plane <-> Julia plane of that c)
+//!
+//! Keyboard (see also the "Controls" section in the side panel):
+//!   arrows            pan            shift + arrows   tilt into hidden axes
+//!   + / =  / PgUp     zoom in        - / PgDn         zoom out
+//!   X                 orthogonal plane through the view center
+//!   Space             toggle auto-rotate
+//!   R                 reset view
 
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
@@ -204,6 +211,81 @@ impl App {
         self.scale = 1.6;
     }
 
+    fn reset_view(&mut self) {
+        self.spin = false;
+        match self.algebra {
+            Algebra::C2 => self.preset_mandelbrot(),
+            _ => {
+                self.frame = Frame4::identity();
+                self.origin = [0.0; 4];
+                self.scale = 1.6;
+            }
+        }
+    }
+
+    /// Magnification relative to the default view (scale 1.5).
+    fn zoom(&self) -> f64 {
+        1.5 / self.scale
+    }
+
+    fn pan(&mut self, ds: f64, dt: f64) {
+        let a1 = self.frame.col(0);
+        let a2 = self.frame.col(1);
+        for k in 0..4 {
+            self.origin[k] += self.scale * (ds * a1[k] + dt * a2[k]);
+        }
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return; // typing into a field
+        }
+        use egui::Key;
+        let (dt, shift, down, pressed) = ctx.input(|i| {
+            let down = |k: Key| i.key_down(k);
+            (
+                i.stable_dt.min(0.1) as f64,
+                i.modifiers.shift,
+                [
+                    down(Key::ArrowLeft),
+                    down(Key::ArrowRight),
+                    down(Key::ArrowUp),
+                    down(Key::ArrowDown),
+                    down(Key::Plus) || down(Key::Equals) || down(Key::PageUp),
+                    down(Key::Minus) || down(Key::PageDown),
+                ],
+                [i.key_pressed(Key::R), i.key_pressed(Key::Space), i.key_pressed(Key::X)],
+            )
+        });
+        let [l, r, u, d, zin, zout] = down;
+        let h = (r as i32 - l as i32) as f64;
+        let v = (u as i32 - d as i32) as f64;
+        if shift {
+            self.frame.rotate(0, 2, h * 0.8 * dt);
+            self.frame.rotate(1, 3, v * 0.8 * dt);
+        } else {
+            self.pan(h * 0.8 * dt, v * 0.8 * dt);
+        }
+        if zin {
+            self.scale *= (-1.5 * dt).exp();
+        }
+        if zout {
+            self.scale *= (1.5 * dt).exp();
+        }
+        if down.iter().any(|&b| b) {
+            ctx.request_repaint();
+        }
+        if pressed[0] {
+            self.reset_view();
+        }
+        if pressed[1] {
+            self.spin = !self.spin;
+        }
+        if pressed[2] {
+            self.frame.swap_planes();
+        }
+    }
+
     fn world_at(&self, rect: egui::Rect, pos: egui::Pos2) -> [f64; 4] {
         let (s, t) = screen_st(rect, pos);
         let a1 = self.frame.col(0);
@@ -276,6 +358,52 @@ impl App {
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("hyperjulia");
+        ui.horizontal(|ui| {
+            if ui.button("⟲ Reset view").on_hover_text("R").clicked() {
+                self.reset_view();
+            }
+            if ui.button("⊥ Orthogonal").on_hover_text("X: swap to the orthogonal plane through the view center").clicked() {
+                self.frame.swap_planes();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Zoom");
+            if ui.button("−").clicked() {
+                self.scale *= 2.0;
+            }
+            if ui.button("+").clicked() {
+                self.scale *= 0.5;
+            }
+            let mut lz = self.zoom().log10();
+            if ui
+                .add(egui::Slider::new(&mut lz, -1.0..=5.0).custom_formatter(|v, _| format!("{:.3e}×", 10f64.powf(v))))
+                .changed()
+            {
+                self.scale = 1.5 / 10f64.powf(lz);
+            }
+        });
+
+        egui::CollapsingHeader::new("Controls").default_open(false).show(ui, |ui| {
+            egui::Grid::new("help").striped(true).show(ui, |ui| {
+                for (k, v) in [
+                    ("drag", "pan"),
+                    ("scroll", "zoom at cursor"),
+                    ("shift / ctrl + drag", "tilt into hidden axes"),
+                    ("right-click", "orthogonal plane through point"),
+                    ("arrows", "pan"),
+                    ("shift + arrows", "tilt into hidden axes"),
+                    ("+  =  PgUp", "zoom in"),
+                    ("-  PgDn", "zoom out"),
+                    ("X", "orthogonal plane through center"),
+                    ("Space", "toggle auto-rotate"),
+                    ("R", "reset view"),
+                ] {
+                    ui.monospace(k);
+                    ui.label(v);
+                    ui.end_row();
+                }
+            });
+        });
         ui.separator();
 
         ui.label("Algebra");
@@ -325,7 +453,6 @@ impl App {
         for k in 0..4 {
             ui.add(egui::DragValue::new(&mut self.origin[k]).speed(self.scale * 0.01).prefix(format!("{}: ", names[k])));
         }
-        ui.label(format!("scale: {:.3e}", self.scale));
 
         ui.separator();
         ui.label("Slice plane (columns a₁, a₂)");
@@ -390,6 +517,7 @@ impl eframe::App for App {
             let rect = ui.available_rect_before_wrap();
             let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
             self.handle_input(rect, &resp, ui);
+            self.handle_keys(&ctx);
 
             if self.spin {
                 let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
@@ -400,6 +528,14 @@ impl eframe::App for App {
 
             let u = self.uniforms(rect, ctx.pixels_per_point());
             ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, FractalCallback { uniforms: u }));
+
+            ui.painter().text(
+                rect.right_bottom() + egui::vec2(-8.0, -8.0),
+                egui::Align2::RIGHT_BOTTOM,
+                format!("zoom {:.3e}×", self.zoom()),
+                egui::FontId::monospace(13.0),
+                egui::Color32::from_white_alpha(220),
+            );
 
             // HUD: world coordinate under the cursor
             if let Some(pos) = resp.hover_pos() {
