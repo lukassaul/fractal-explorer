@@ -34,6 +34,11 @@ impl Frame4 {
         }
     }
 
+    /// Exchange two frame columns (e.g. 3D depth axis <-> hidden axis).
+    pub fn swap_cols(&mut self, i: usize, j: usize) {
+        self.cols.swap(i, j);
+    }
+
     /// Visible plane <-> hidden plane.
     pub fn swap_planes(&mut self) {
         self.cols.swap(0, 2);

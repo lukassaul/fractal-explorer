@@ -1,10 +1,27 @@
 # hyperjulia
 
-Interactive 2D slices through 4D Julia-type sets (C^2 (z0,c) family, quaternions, tessarines).
+Interactive 2D and 3D slices through 4D Julia-type sets: the C^2 (z0,c) family,
+quaternions (q^2 + bq + c) and tessarines (w^2 + bw + c). A nonzero b breaks the rotational
+symmetry that makes classic quaternion Julia sets surfaces of revolution.
+
+## 3D renderer
+
+Sphere tracing with three switchable distance estimates, so you can compare them:
+
+- **classic** – scalar running derivative (Mandelbulb-style heuristic)
+- **directional** – max over the slice-axis derivatives
+- **gradient** – G/|∇G| from the full orbit Jacobian along the slice axes; correct for any
+  slice orientation and non-conformal maps. Supports level sets G = λ (λ → 0 approaches the fractal).
+
+Also: fudge (step multiplier), surface ε in pixels, max steps, a *steps* heatmap color mode,
+cutaway plane (cut face shows the interior), render scale + reduced scale while moving.
+
+`cargo run --release --example headless -- out.ppm <alg> <dim> <de> <fudge> <mode> [b_j]` renders
+one frame without a window (used for testing).
 
     cargo run --release
 
-## Controls
+## Controls (2D)
 
 | Input | Action |
 |---|---|
@@ -15,6 +32,9 @@ Interactive 2D slices through 4D Julia-type sets (C^2 (z0,c) family, quaternions
 | `X` | orthogonal plane through the view center |
 | `Space` | toggle auto-rotate |
 | `R` | reset view |
+
+3D: drag/arrows orbit, right-drag pans, scroll/± dolly, shift-drag/ctrl-drag tilt into the hidden axis,
+`X` swaps the depth axis with the hidden axis.
 
 The side panel also has Reset, ± zoom buttons and a zoom slider; the zoom level is shown bottom-right.
 
