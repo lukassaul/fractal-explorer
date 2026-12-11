@@ -88,7 +88,9 @@ fn f3w(v: [f64; 3], w: f32) -> [f32; 4] {
 struct App {
     dim: Dim,
     algebra: Algebra,
-    frame: Frame4,
+    /// Orientation = base frame rotated by `angles` in the six coordinate planes of its columns.
+    base: Frame4,
+    angles: [f64; 6],
     origin: [f64; 4],
     scale: f64,
     cam: Camera,
@@ -115,8 +117,25 @@ struct App {
     interacting: bool,
     // animation
     spin: bool,
-    spin_plane: (usize, usize),
-    spin_speed: f32,
+    spin_speeds: [f32; 6],
+    turntable: f32,
+}
+
+/// Rotation planes between frame columns, in the order of `App::angles`.
+const PLANES: [(usize, usize); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+
+fn plane_label(dim: Dim, k: usize) -> String {
+    let n: [&str; 4] = match dim {
+        Dim::D2 => ["x", "y", "h₁", "h₂"],
+        Dim::D3 => ["x", "y", "depth", "w"],
+    };
+    let (i, j) = PLANES[k];
+    format!("{} ↔ {}", n[i], n[j])
+}
+
+fn wrap_angle(a: f64) -> f64 {
+    let tau = std::f64::consts::TAU;
+    (a + std::f64::consts::PI).rem_euclid(tau) - std::f64::consts::PI
 }
 
 impl App {
@@ -125,7 +144,8 @@ impl App {
         let mut app = Self {
             dim: Dim::D2,
             algebra: Algebra::C2,
-            frame: Frame4::identity(),
+            base: Frame4::identity(),
+            angles: [0.0; 6],
             origin: [0.0; 4],
             scale: 1.5,
             cam: Camera::default_view(),
@@ -148,23 +168,105 @@ impl App {
             interactive_scale: 0.5,
             interacting: false,
             spin: false,
-            spin_plane: (0, 2),
-            spin_speed: 0.2,
+            spin_speeds: [0.0, 0.2, 0.0, 0.0, 0.0, 0.0],
+            turntable: 0.0,
         };
         app.reset_view();
         app
     }
 
+    // ---------- orientation ----------
+    fn fr(&self) -> Frame4 {
+        let mut f = self.base;
+        for (k, &(i, j)) in PLANES.iter().enumerate() {
+            if self.angles[k] != 0.0 {
+                f.rotate(i, j, self.angles[k]);
+            }
+        }
+        f
+    }
+    fn set_base(&mut self, f: Frame4) {
+        self.base = f;
+        self.angles = [0.0; 6];
+    }
+    /// Fold the angles into the base (needed before discrete swaps).
+    fn bake(&mut self) {
+        let f = self.fr();
+        self.set_base(f);
+        self.base.reorthonormalize();
+    }
+    fn rot(&mut self, i: usize, j: usize, theta: f64) {
+        let (a, b, sgn) = if i < j { (i, j, 1.0) } else { (j, i, -1.0) };
+        let k = PLANES.iter().position(|&p| p == (a, b)).unwrap();
+        self.angles[k] = wrap_angle(self.angles[k] + sgn * theta);
+    }
+    fn swap_view_planes(&mut self) {
+        self.bake();
+        match self.dim {
+            Dim::D2 => self.base.swap_planes(),
+            Dim::D3 => self.base.swap_cols(2, 3),
+        }
+    }
+
+    /// Bounding sphere of the filled set within the current 3-slice: (center, radius).
+    fn bound(&self) -> Option<([f64; 3], f64)> {
+        let f = self.fr();
+        let a: [[f64; 4]; 3] = [f.col(0), f.col(1), f.col(2)];
+        let r4 = self.bound_radius();
+        let proj: [f64; 3] = std::array::from_fn(|k| (0..4).map(|i| self.origin[i] * a[k][i]).sum());
+        let o2: f64 = self.origin.iter().map(|x| x * x).sum();
+        let perp2 = o2 - proj.iter().map(|x| x * x).sum::<f64>();
+        let rad2 = r4 * r4 - perp2;
+        (rad2 > 0.0).then(|| (proj.map(|x| -x), rad2.sqrt()))
+    }
+
+    fn center_camera(&mut self) {
+        if let Some((c, _)) = self.bound() {
+            self.cam.target = c;
+        }
+    }
+    fn frame_object(&mut self) {
+        if let Some((c, r)) = self.bound() {
+            self.cam.target = c;
+            let half = (self.cam.fov_deg.to_radians() * 0.5).tan().max(0.05) as f64;
+            self.cam.dist = 0.75 * r / half;
+        }
+    }
+
+    /// Axis-aligned 3-slice showing the three axes other than `drop` (hidden axis = drop).
+    fn preset_axes(&mut self, drop: usize) {
+        let mut ax: Vec<usize> = (0..4).filter(|&k| k != drop).collect();
+        ax.push(drop);
+        self.set_base(Frame4::from_axes([ax[0], ax[1], ax[2], ax[3]]));
+        self.origin = [0.0; 4];
+        self.cam = Camera::default_view();
+        self.frame_object();
+    }
+
+    /// Everything back to the classic Mandelbrot set (C^2 family, c-plane, z0 = 0).
+    fn preset_mandelbrot_full(&mut self) {
+        self.algebra = Algebra::C2;
+        self.default_iters();
+        self.spin = false;
+        self.preset_mandelbrot();
+        self.cam = Camera::default_view();
+        if self.dim == Dim::D3 {
+            self.origin = [0.0; 4];
+            self.cam.target = [-0.6, 0.0, 0.0];
+            self.cam.dist = 4.5;
+        }
+    }
+
     // ---------- presets ----------
     fn preset_mandelbrot(&mut self) {
         // c-plane at z0 = 0 (in 3D: depth axis = Re z0)
-        self.frame = Frame4::from_axes([2, 3, 0, 1]);
+        self.set_base(Frame4::from_axes([2, 3, 0, 1]));
         self.origin = [0.0, 0.0, -0.6, 0.0];
         self.scale = 1.5;
     }
     fn preset_julia(&mut self, c: [f64; 2]) {
         // z0-plane at fixed c (in 3D: depth axis = Re c)
-        self.frame = Frame4::from_axes([0, 1, 2, 3]);
+        self.set_base(Frame4::from_axes([0, 1, 2, 3]));
         self.origin = [0.0, 0.0, c[0], c[1]];
         self.scale = 1.6;
     }
@@ -174,7 +276,7 @@ impl App {
         match self.algebra {
             Algebra::C2 => self.preset_mandelbrot(),
             _ => {
-                self.frame = Frame4::identity();
+                self.set_base(Frame4::identity());
                 self.origin = [0.0; 4];
                 self.scale = 1.6;
             }
@@ -200,8 +302,9 @@ impl App {
     }
 
     fn pan(&mut self, ds: f64, dt: f64) {
-        let a1 = self.frame.col(0);
-        let a2 = self.frame.col(1);
+        let f = self.fr();
+        let a1 = f.col(0);
+        let a2 = f.col(1);
         for k in 0..4 {
             self.origin[k] += self.scale * (ds * a1[k] + dt * a2[k]);
         }
@@ -237,8 +340,9 @@ impl App {
 
     fn world_at(&self, rect: egui::Rect, pos: egui::Pos2) -> [f64; 4] {
         let (s, t) = screen_st(rect, pos);
-        let a1 = self.frame.col(0);
-        let a2 = self.frame.col(1);
+        let f = self.fr();
+        let a1 = f.col(0);
+        let a2 = f.col(1);
         std::array::from_fn(|k| self.origin[k] + self.scale * (s * a1[k] + t * a2[k]))
     }
 
@@ -261,7 +365,13 @@ impl App {
                     down(Key::Plus) || down(Key::Equals) || down(Key::PageUp),
                     down(Key::Minus) || down(Key::PageDown),
                 ],
-                [i.key_pressed(Key::R), i.key_pressed(Key::Space), i.key_pressed(Key::X)],
+                [
+                    i.key_pressed(Key::R),
+                    i.key_pressed(Key::Space),
+                    i.key_pressed(Key::X),
+                    i.key_pressed(Key::C),
+                    i.key_pressed(Key::F),
+                ],
             )
         });
         let [l, r, u, d, zin, zout] = down;
@@ -269,8 +379,8 @@ impl App {
         let v = (u as i32 - d as i32) as f64;
         let hidden = if self.dim == Dim::D3 { 3 } else { 2 };
         if shift {
-            self.frame.rotate(0, hidden, h * 0.8 * dt);
-            self.frame.rotate(1, 3, v * 0.8 * dt);
+            self.rot(0, hidden, h * 0.8 * dt);
+            self.rot(1, 3, v * 0.8 * dt);
         } else if self.dim == Dim::D2 {
             self.pan(h * 0.8 * dt, v * 0.8 * dt);
         } else {
@@ -294,10 +404,15 @@ impl App {
         if pressed[1] {
             self.spin = !self.spin;
         }
+        if self.dim == Dim::D3 && pressed[3] {
+            self.center_camera();
+        }
+        if self.dim == Dim::D3 && pressed[4] {
+            self.frame_object();
+        }
         if pressed[2] {
             match self.dim {
-                Dim::D2 => self.frame.swap_planes(),
-                Dim::D3 => self.frame.swap_cols(2, 3),
+                Dim::D2 | Dim::D3 => self.swap_view_planes(),
             }
         }
     }
@@ -315,14 +430,14 @@ impl App {
         if resp.dragged_by(egui::PointerButton::Primary) {
             if mods.shift {
                 let hidden = if self.dim == Dim::D3 { 3 } else { 2 };
-                self.frame.rotate(0, hidden, -dx * 1.5);
-                self.frame.rotate(1, 3, -dy * 1.5);
+                self.rot(0, hidden, -dx * 1.5);
+                self.rot(1, 3, -dy * 1.5);
             } else if mods.ctrl || mods.command {
                 if self.dim == Dim::D3 {
-                    self.frame.rotate(2, 3, -dx * 1.5);
+                    self.rot(2, 3, -dx * 1.5);
                 } else {
-                    self.frame.rotate(0, 3, -dx * 1.5);
-                    self.frame.rotate(1, 2, -dy * 1.5);
+                    self.rot(0, 3, -dx * 1.5);
+                    self.rot(1, 2, -dy * 1.5);
                 }
             } else if self.dim == Dim::D2 {
                 self.pan(-dx, -dy);
@@ -361,7 +476,8 @@ impl App {
         if self.dim == Dim::D2 && resp.secondary_clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 self.origin = self.world_at(rect, pos);
-                self.frame.swap_planes();
+                self.bake();
+                self.base.swap_planes();
             }
         }
     }
@@ -369,15 +485,12 @@ impl App {
     // ---------- uniforms ----------
     fn uniforms(&self, rect: egui::Rect, size: (u32, u32)) -> Uniforms {
         let (pos, fwd, right, up) = self.cam.basis();
-        let a: [[f64; 4]; 3] = [self.frame.col(0), self.frame.col(1), self.frame.col(2)];
-
-        // bounding sphere of radius R about 0 in R^4, intersected with the 3-slice
-        let r4 = self.bound_radius();
-        let proj: [f64; 3] = std::array::from_fn(|k| (0..4).map(|i| self.origin[i] * a[k][i]).sum());
-        let o2: f64 = self.origin.iter().map(|x| x * x).sum();
-        let perp2 = o2 - proj.iter().map(|x| x * x).sum::<f64>();
-        let rad2 = r4 * r4 - perp2;
-        let bound = if rad2 > 0.0 { f3w(proj.map(|x| -x), rad2.sqrt() as f32) } else { [0.0, 0.0, 0.0, -1.0] };
+        let f = self.fr();
+        let a: [[f64; 4]; 3] = [f.col(0), f.col(1), f.col(2)];
+        let bound = match self.bound() {
+            Some((c, r)) => f3w(c, r as f32),
+            None => [0.0, 0.0, 0.0, -1.0],
+        };
 
         Uniforms {
             origin: f4(self.origin),
@@ -411,7 +524,8 @@ impl App {
             ui.selectable_value(&mut self.dim, Dim::D2, "2D slice");
             ui.selectable_value(&mut self.dim, Dim::D3, "3D slice");
             if self.dim != before {
-                self.spin_plane = if self.dim == Dim::D3 { (0, 3) } else { (0, 2) };
+                self.spin_speeds = [0.0; 6];
+                self.spin_speeds[if self.dim == Dim::D3 { 2 } else { 1 }] = 0.2;
                 self.default_iters();
                 self.reset_view();
             }
@@ -425,10 +539,7 @@ impl App {
                 Dim::D3 => ("⇄ Swap depth axis", "X: exchange the 3D depth axis with the hidden axis"),
             };
             if ui.button(lbl).on_hover_text(tip).clicked() {
-                match self.dim {
-                    Dim::D2 => self.frame.swap_planes(),
-                    Dim::D3 => self.frame.swap_cols(2, 3),
-                }
+                self.swap_view_planes();
             }
         });
         match self.dim {
@@ -483,6 +594,7 @@ impl App {
                     ("shift-drag / shift+arrows", "tilt view axes into the hidden axis"),
                     ("ctrl-drag", "tilt depth axis into the hidden axis"),
                     ("X", "swap depth axis <-> hidden axis"),
+                    ("C / F", "center / frame the object"),
                     ("Space", "toggle auto-rotate (4D)"),
                     ("R", "reset view"),
                 ],
@@ -510,15 +622,6 @@ impl App {
         let names = self.algebra.axis_names();
         if self.algebra == Algebra::C2 {
             if self.dim == Dim::D2 {
-                ui.horizontal(|ui| {
-                    if ui.button("Mandelbrot plane").clicked() {
-                        self.preset_mandelbrot();
-                    }
-                    if ui.button("Julia plane").clicked() {
-                        let c = [self.origin[2], self.origin[3]];
-                        self.preset_julia(c);
-                    }
-                });
                 ui.small("Right-click swaps to the orthogonal plane through the clicked point.");
             }
         } else {
@@ -536,13 +639,92 @@ impl App {
         }
 
         ui.separator();
-        egui::CollapsingHeader::new("Slice").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new("Presets").default_open(true).show(ui, |ui| {
+            if ui.button("Mandelbrot (reset everything)").clicked() {
+                self.preset_mandelbrot_full();
+            }
+            if self.algebra == Algebra::C2 {
+                ui.horizontal(|ui| {
+                    if ui.button("c-plane").on_hover_text("Mandelbrot plane through the current z₀").clicked() {
+                        let z0 = [self.origin[0], self.origin[1]];
+                        self.preset_mandelbrot();
+                        self.origin[0] = z0[0];
+                        self.origin[1] = z0[1];
+                    }
+                    if ui.button("z₀-plane").on_hover_text("Julia plane of the current c").clicked() {
+                        let c = [self.origin[2], self.origin[3]];
+                        self.preset_julia(c);
+                        if self.dim == Dim::D3 {
+                            self.frame_object();
+                        }
+                    }
+                });
+            }
+            ui.label(if self.dim == Dim::D3 { "axis-aligned slices (shown axes):" } else { "coordinate planes:" });
+            let names = self.algebra.axis_names();
+            ui.horizontal_wrapped(|ui| {
+                for drop in (0..4).rev() {
+                    let shown: Vec<&str> = (0..4).filter(|&k| k != drop).map(|k| names[k]).collect();
+                    let label = if self.dim == Dim::D3 { shown.join(", ") } else { format!("{}, {}", shown[0], shown[1]) };
+                    if ui.button(label).clicked() {
+                        self.preset_axes(drop);
+                    }
+                }
+            });
+        });
+
+        egui::CollapsingHeader::new("Orientation in 4D").default_open(true).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.small_button("zero angles").clicked() {
+                    self.angles = [0.0; 6];
+                }
+                if ui.small_button("bake").on_hover_text("make the current orientation the new zero").clicked() {
+                    self.bake();
+                }
+            });
+            let pi = std::f64::consts::PI;
+            for k in 0..6 {
+                ui.add(
+                    egui::Slider::new(&mut self.angles[k], -pi..=pi)
+                        .text(plane_label(self.dim, k))
+                        .custom_formatter(|v, _| format!("{:+.0}°", v.to_degrees())),
+                );
+            }
+        });
+
+        if self.dim == Dim::D3 {
+            egui::CollapsingHeader::new("Camera").default_open(true).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("⌖ Center").on_hover_text("C: aim at the center of the object").clicked() {
+                        self.center_camera();
+                    }
+                    if ui.button("⛶ Frame").on_hover_text("F: center and fit the object in view").clicked() {
+                        self.frame_object();
+                    }
+                });
+                let pi = std::f64::consts::PI;
+                ui.add(egui::Slider::new(&mut self.cam.yaw, -pi..=pi).text("yaw").custom_formatter(|v, _| format!("{:+.0}°", v.to_degrees())));
+                ui.add(egui::Slider::new(&mut self.cam.pitch, -1.55..=1.55).text("pitch").custom_formatter(|v, _| format!("{:+.0}°", v.to_degrees())));
+                ui.add(egui::Slider::new(&mut self.cam.dist, 0.001..=20.0).logarithmic(true).text("distance"));
+                ui.horizontal(|ui| {
+                    ui.label("target");
+                    for k in 0..3 {
+                        ui.add(egui::DragValue::new(&mut self.cam.target[k]).speed(0.01).prefix(["x ", "y ", "d "][k]));
+                    }
+                });
+                ui.add(egui::Slider::new(&mut self.cam.fov_deg, 10.0..=100.0).text("field of view°"));
+            });
+        }
+
+        ui.separator();
+        egui::CollapsingHeader::new("Slice").default_open(false).show(ui, |ui| {
             ui.label("origin");
             let speed = if self.dim == Dim::D2 { self.scale * 0.01 } else { 0.01 };
             for k in 0..4 {
                 ui.add(egui::DragValue::new(&mut self.origin[k]).speed(speed).prefix(format!("{}: ", names[k])));
             }
             let ncols = if self.dim == Dim::D3 { 3 } else { 2 };
+            let f = self.fr();
             egui::Grid::new("frame").striped(true).show(ui, |ui| {
                 ui.label("");
                 for j in 0..ncols {
@@ -552,7 +734,7 @@ impl App {
                 for k in 0..4 {
                     ui.label(names[k]);
                     for j in 0..ncols {
-                        ui.monospace(format!("{:+.3}", self.frame.col(j)[k]));
+                        ui.monospace(format!("{:+.3}", f.col(j)[k]));
                     }
                     ui.end_row();
                 }
@@ -588,24 +770,25 @@ impl App {
                     });
                     ui.add(egui::Slider::new(&mut self.clip_offset, -3.0..=3.0).text("offset"));
                 });
-                ui.add(egui::Slider::new(&mut self.cam.fov_deg, 10.0..=100.0).text("field of view°"));
             });
         }
 
         ui.separator();
-        egui::CollapsingHeader::new("Animation").default_open(false).show(ui, |ui| {
-            ui.checkbox(&mut self.spin, "Auto-rotate in 4D");
+        egui::CollapsingHeader::new("Auto-rotate").default_open(true).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("plane");
-                egui::ComboBox::from_id_salt("spin")
-                    .selected_text(format!("e{}–e{}", self.spin_plane.0, self.spin_plane.1))
-                    .show_ui(ui, |ui| {
-                        for (i, j) in [(0, 2), (0, 3), (1, 2), (1, 3), (2, 3), (0, 1)] {
-                            ui.selectable_value(&mut self.spin_plane, (i, j), format!("e{i}–e{j}"));
-                        }
-                    });
+                ui.checkbox(&mut self.spin, "running  (Space)");
+                if ui.small_button("all 0").clicked() {
+                    self.spin_speeds = [0.0; 6];
+                    self.turntable = 0.0;
+                }
             });
-            ui.add(egui::Slider::new(&mut self.spin_speed, -1.0..=1.0).text("speed"));
+            ui.small("speed per plane (rad/s); planes combine");
+            for k in 0..6 {
+                ui.add(egui::Slider::new(&mut self.spin_speeds[k], -1.0..=1.0).text(plane_label(self.dim, k)));
+            }
+            if self.dim == Dim::D3 {
+                ui.add(egui::Slider::new(&mut self.turntable, -1.0..=1.0).text("camera turntable"));
+            }
         });
 
         egui::CollapsingHeader::new("Iteration & color").default_open(true).show(ui, |ui| {
@@ -658,11 +841,15 @@ impl eframe::App for App {
 
             if self.spin {
                 let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
-                self.frame.rotate(self.spin_plane.0, self.spin_plane.1, self.spin_speed as f64 * dt);
+                for k in 0..6 {
+                    self.angles[k] = wrap_angle(self.angles[k] + self.spin_speeds[k] as f64 * dt);
+                }
+                if self.dim == Dim::D3 {
+                    self.cam.yaw = wrap_angle(self.cam.yaw + self.turntable as f64 * dt);
+                }
                 self.interacting = true;
                 ctx.request_repaint();
             }
-            self.frame.reorthonormalize();
 
             let ppp = ctx.pixels_per_point();
             let rs = if self.interacting { self.interactive_scale.min(self.render_scale) } else { self.render_scale };

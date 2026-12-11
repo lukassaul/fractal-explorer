@@ -34,7 +34,11 @@ one frame without a window (used for testing).
 | `R` | reset view |
 
 3D: drag/arrows orbit, right-drag pans, scroll/± dolly, shift-drag/ctrl-drag tilt into the hidden axis,
-`X` swaps the depth axis with the hidden axis.
+`X` swaps the depth axis with the hidden axis, `C` centers, `F` frames the object.
+
+Panels: **Presets** (Mandelbrot reset, c-/z₀-planes, axis-aligned slices), **Orientation in 4D**
+(six plane-angle sliders), **Camera** (yaw/pitch/distance/target/FOV, Center, Frame), **Auto-rotate**
+(independent speed per rotation plane, plus a camera turntable).
 
 The side panel also has Reset, ± zoom buttons and a zoom slider; the zoom level is shown bottom-right.
 
