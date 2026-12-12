@@ -90,24 +90,43 @@ impl Renderer {
     }
 
     /// Render one frame; returns tightly packed RGBA8 rows (top row first).
-    pub fn render(&self, u: &Uniforms) -> Vec<u8> {
+    ///
+    /// The frame is drawn in horizontal strips of `strip_rows` rows, each submitted and waited on
+    /// separately. That keeps every GPU job short, so heavy frames don't trip the driver's
+    /// watchdog (on Linux amdgpu a job running ~10 s resets the GPU: "device lost").
+    pub fn render(&self, u: &Uniforms, strip_rows: u32) -> Vec<u8> {
         self.queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(u));
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        {
-            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
-            p.set_pipeline(&self.pipeline);
-            p.set_bind_group(0, &self.bind_group, &[]);
-            p.draw(0..3, 0..1);
+        let strip = strip_rows.clamp(1, self.height);
+        let mut y0 = 0;
+        while y0 < self.height {
+            let rows = strip.min(self.height - y0);
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            {
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: if y0 == 0 { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                p.set_pipeline(&self.pipeline);
+                p.set_bind_group(0, &self.bind_group, &[]);
+                p.set_scissor_rect(0, y0, self.width, rows);
+                p.draw(0..3, 0..1);
+            }
+            self.queue.submit([enc.finish()]);
+            self.device.poll(wgpu::PollType::wait_indefinitely()).expect(
+                "GPU device lost. If this keeps happening, use a smaller --strip (e.g. 8), lower --size or --iters, or --shadows 0",
+            );
+            y0 += rows;
         }
+        let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
             self.tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {

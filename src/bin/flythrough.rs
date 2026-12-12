@@ -61,6 +61,8 @@ options (defaults in brackets):
   --iters-per-decade N  extra iterations per decade of zoom [3]
   --shadows 0|1  --ao 0|1   lighting toggles [1, 1]
   --density X  --shift X     orbit-trap colouring [0.03, 0.0]
+  --strip N           render each frame in strips of N rows, so no GPU job runs long enough to
+                      trip the driver watchdog (device lost) [32]
   --frames DIR        write PPM frames to DIR instead of piping to ffmpeg
 ";
 
@@ -101,6 +103,7 @@ struct Args {
     density: f32,
     shift: f32,
     frames: Option<String>,
+    strip: u32,
 }
 
 fn parse_args() -> Args {
@@ -141,6 +144,7 @@ fn parse_args() -> Args {
         density: 0.03,
         shift: 0.0,
         frames: None,
+        strip: 32,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -215,6 +219,7 @@ fn parse_args() -> Args {
             "--density" => a.density = num(&v) as f32,
             "--shift" => a.shift = num(&v) as f32,
             "--frames" => a.frames = Some(v),
+            "--strip" => a.strip = num(&v) as u32,
             _ => panic!("unknown option {k} (try --help)"),
         }
         i += 2;
@@ -734,7 +739,7 @@ fn main() {
 
         let mut u = uniforms(&pl, &a, rh, r4);
         u.color[0] = (a.shift as f64 + a.color_cycle * t).rem_euclid(1.0) as f32;
-        let px = renderer.render(&u);
+        let px = renderer.render(&u, a.strip * a.ss);
         let out = if a.ss > 1 { downsample(&px, rw, rh, a.ss) } else { px };
         match &mut ff {
             Some(child) => child.stdin.as_mut().unwrap().write_all(&out).expect("ffmpeg pipe"),
