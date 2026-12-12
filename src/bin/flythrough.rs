@@ -37,13 +37,20 @@ options (defaults in brackets):
   --look-down DEG     camera pitch below the glide direction [45]
   --altitude K        surface-flight altitude as a fraction of the object radius [0.06]
   --cavity W          preference for flying into holes and tubes during the dive [0.6]
-  --breathe-far A     breathing amplitude cap while far away (object units) [0.06]
-  --tilt R            peak 4D slice rotation rate into w, rad/s [0.06]
+  --breathe-far A     breathing amplitude cap while far away (object units) [0.02]
+  --tilt R            peak 4D slice rotation rate into w, rad/s [0.02]
   --drift R           peak camera orbit drift about the focus, rad/s [0.08]
   --steer R           how fast the gaze follows detail, 1/s [0.5]
   --clearance K       min (distance to nearest wall) / (view distance) [0.3]
-  --breathe A         breathing: slide the slice along the hidden axis by A × view distance [0.25]
-  --breathe-period S  breathing period in seconds [7]
+  --breathe A         breathing: slide the slice along the hidden axis by A × view distance [0.08]
+  --breathe-period S  breathing period in seconds [20]
+  --no-breathe        turn breathing off
+  --still             no breathing and no 4D slice tilt: the slice stays fixed for the whole flight
+  --slice a,b,c       start with the slice rotated into the hidden axis, radians, in the planes
+                      x–w, y–w, depth–w (an intermediate slice; e.g. 0,0,0.6) [0,0,0]
+  --color-cycle R     slowly cycle the palette, cycles per second (e.g. 0.01) [0]
+  --exposure E        brightness multiplier [1.6]
+  --fudge F           ray step multiplier; lower = fewer artifacts, slower [0.9; tessabulb 0.7]
   --tessa             use the tessarine bulb instead of the hyperbulb
   --power N           bulb power [8]
   --julia a,b,c,d     Julia-type hyperbulb with this c (default: Mandelbrot-type)
@@ -78,6 +85,10 @@ struct Args {
     power: f64,
     breathe: f64,
     breathe_period: f64,
+    slice: [f64; 3],
+    color_cycle: f64,
+    exposure: f64,
+    fudge: Option<f64>,
     tessa: bool,
     julia: Option<V4>,
     view: Option<String>,
@@ -106,14 +117,18 @@ fn parse_args() -> Args {
         look_down: 45.0,
         altitude: 0.06,
         cavity: 0.6,
-        breathe_far: 0.06,
-        tilt: 0.06,
+        breathe_far: 0.02,
+        tilt: 0.02,
         drift: 0.08,
         steer: 0.5,
         clearance: 0.3,
         power: 8.0,
-        breathe: 0.25,
-        breathe_period: 7.0,
+        breathe: 0.08,
+        breathe_period: 20.0,
+        slice: [0.0; 3],
+        color_cycle: 0.0,
+        exposure: 1.6,
+        fudge: None,
         tessa: false,
         julia: None,
         view: None,
@@ -136,8 +151,15 @@ fn parse_args() -> Args {
             print!("{HELP}");
             std::process::exit(0);
         }
-        if k == "--tessa" {
-            a.tessa = true;
+        if k == "--tessa" || k == "--no-breathe" || k == "--still" {
+            match k {
+                "--tessa" => a.tessa = true,
+                "--no-breathe" => a.breathe = 0.0,
+                _ => {
+                    a.breathe = 0.0;
+                    a.tilt = 0.0;
+                }
+            }
             i += 1;
             continue;
         }
@@ -171,6 +193,14 @@ fn parse_args() -> Args {
             "--power" => a.power = num(&v),
             "--breathe" => a.breathe = num(&v),
             "--breathe-period" => a.breathe_period = num(&v),
+            "--slice" => {
+                let p: Vec<f64> = v.split(',').map(num).collect();
+                assert!(p.len() == 3, "--slice needs 3 angles");
+                a.slice = [p[0], p[1], p[2]];
+            }
+            "--color-cycle" => a.color_cycle = num(&v),
+            "--exposure" => a.exposure = num(&v),
+            "--fudge" => a.fudge = Some(num(&v)),
             "--julia" => {
                 let c: Vec<f64> = v.split(',').map(num).collect();
                 a.julia = Some([c[0], c[1], c[2], c[3]]);
@@ -425,6 +455,13 @@ fn main() {
         let pitch = 0.15 + 0.35 * rng.next();
         v = [pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos()];
     }
+    if !from_view {
+        for (k, &(i, j)) in [(0usize, 3usize), (1, 3), (2, 3)].iter().enumerate() {
+            if a.slice[k] != 0.0 {
+                frame.rotate(i, j, a.slice[k]);
+            }
+        }
+    }
     let ph = a.phases.unwrap_or(if from_view { [0.0, 0.0, 10.0, 40.0] } else { [15.0, 15.0, 20.0, 40.0] });
     let (t_ab, t_bc, t_cd) = (ph[0], ph[0] + ph[1], ph[0] + ph[1] + ph[2]);
     let total = t_cd + ph[3];
@@ -635,9 +672,27 @@ fn main() {
                 climb += 0.25 * alt;
             }
             step = add3(step, mul3(n_local, climb));
+            // leaving the surface (flying off an edge): bend the heading down to wrap around it
+            if pl.de3(add3(p_new, step)) > 1.3 * alt.max(alt_target) {
+                heading = unit3(sub3(heading, mul3(n_local, 0.3)));
+            }
             p_new = add3(p_new, step);
             if pl.de3(p_new) > 0.0 {
                 pl.v = p_new;
+            }
+            // altitude hold stalled (DE gradient misleading near thin features): probe for the
+            // wall along -n and descend straight toward it
+            if alt > 1.3 * alt_target {
+                let a_now = pl.de3(pl.v);
+                if a_now > 0.97 * alt {
+                    if let Some(dw) = pl.march(pl.v, mul3(n_local, -1.0), 20.0 * alt, 1e-3) {
+                        let go = (dw - alt_target).max(0.0) * 0.3;
+                        let cand = add3(pl.v, mul3(n_local, -go));
+                        if pl.de3(cand) > 0.3 * alt_target {
+                            pl.v = cand;
+                        }
+                    }
+                }
             }
 
             // look forward and down, blended toward the detail target in the dive
@@ -647,8 +702,16 @@ fn main() {
             let kl = 1.0 - (-1.2 * dt).exp();
             pl.lt = unit3(add3(pl.lt, mul3(sub3(target_dir, pl.lt), kl)));
             pl.l = unit3(add3(pl.l, mul3(sub3(pl.lt, pl.l), kl)));
-            if let Some(ns) = pl.repivot(4.0 * alt) {
-                s = ns;
+            match pl.repivot(4.0 * alt) {
+                Some(ns) => s = ns,
+                None => {
+                    // looking into open space: turn the gaze and heading toward the nearest wall
+                    let kk = 1.0 - (-2.5 * dt).exp();
+                    let to_wall = mul3(n_local, -1.0);
+                    pl.lt = unit3(add3(pl.lt, mul3(sub3(to_wall, pl.lt), kk)));
+                    pl.l = unit3(add3(pl.l, mul3(sub3(pl.lt, pl.l), kk)));
+                    heading = unit3(sub3(heading, mul3(n_local, 0.2 * kk)));
+                }
             }
             // camera drift is replaced by the glide; keep the up vector level with the surface
             let up_t = unit3(sub3(n, mul3(pl.l, dot3(n, pl.l))));
@@ -657,8 +720,8 @@ fn main() {
             s_alt = alt;
             if std::env::var("FLY_DEBUG").is_ok() && fi % 10 == 0 {
                 eprintln!(
-                    "dbg t {:.1} alt {:.3} r_cam {:.3} look·(-radial) {:+.2} look·(-n) {:+.2} up·radial {:+.2} s {:.3}",
-                    t, alt, norm3(sub3(pl.v, pl.center3())), -dot3(pl.l, radial), -dot3(pl.l, n), dot3(pl.up, radial), s
+                    "dbg t {:.1} alt {:.2e} tgt {:.2e} r_cam {:.3} s {:.2e} climb {:.2e} stepfrac {:.2}",
+                    t, alt, alt_target, norm3(sub3(pl.v, pl.center3())), s, climb, norm3(step) / (speed * dt).max(1e-30)
                 );
             }
         }
@@ -669,7 +732,8 @@ fn main() {
         let depth = (alt_near / s_alt).log10().max(0.0);
         pl.bulb.max_iter = (a.iters + a.iters_per_decade * depth).round() as u32;
 
-        let u = uniforms(&pl, &a, rh, r4);
+        let mut u = uniforms(&pl, &a, rh, r4);
+        u.color[0] = (a.shift as f64 + a.color_cycle * t).rem_euclid(1.0) as f32;
         let px = renderer.render(&u);
         let out = if a.ss > 1 { downsample(&px, rw, rh, a.ss) } else { px };
         match &mut ff {
@@ -725,13 +789,13 @@ fn uniforms(pl: &Planner, a: &Args, rh: u32, r4: f64) -> Uniforms {
         bparam: [0.0; 4],
         view: [a.w as f32 / a.h as f32, 1.5, b.max_iter as f32, b.kind.algebra_id()],
         color: [a.shift, a.density, 4.0, 1.0],
-        misc: [rh as f32, 3.0, 0.0, 0.9],
+        misc: [rh as f32, 3.0, 0.0, a.fudge.unwrap_or(if b.kind == BulbKind::Tessa { 0.7 } else { 0.9 }) as f32],
         cam_pos: f3w(pl.v, 1.0),
         cam_fwd: f3w(pl.l, (25f32).to_radians().tan()),
         cam_right: f3w(right, 500.0),
         cam_up: f3w(up, 0.0),
         bound,
-        misc2: [0.0, 2.0, 0.0, 0.0],
+        misc2: [0.0, 2.0, 0.0, a.exposure as f32],
         fx: [b.power as f32, b.mandel as u32 as f32, a.shadows as u32 as f32, a.ao as u32 as f32],
     }
 }

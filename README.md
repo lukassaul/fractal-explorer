@@ -75,5 +75,14 @@ All motion is scale-invariant: slice tilts (`--tilt`) and camera drift pivot abo
 To start from a view you like: in the app (hyperbulb or tessabulb, 3D) press **Camera → Save view for
 flythrough**, then add `--view view.txt` (starts at the surface flight: phases default to 0,0,10,40).
 
-Iterations grow with depth (`--iters`, `--iters-per-decade`). Zoom is limited to ~4–5 decades by f32 precision.
+Iterations grow with depth (`--iters`, `--iters-per-decade`). Zoom is limited to ~4 decades below the
+surface-flight altitude by f32 precision (detail starts to smear beyond that).
+
+Calm, deep tessabulb flight on an intermediate slice, no breathing, slowly cycling colours:
+
+    cargo run --release --bin flythrough -- --tessa --slice 0,0,0.6 --still --color-cycle 0.01 \
+        --decades 4 --cavity 1.0 --phases 15,15,30,60 --out tessa_deep.mp4
+
+`--no-breathe` turns breathing off, `--still` also freezes the 4D slice tilt, `--exposure` sets brightness,
+`--fudge` lowers the ray step for fewer artifacts.
 Tips: `--ss 2` for supersampled final renders; `--seed N` for a different flight.

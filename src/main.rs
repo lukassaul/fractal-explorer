@@ -120,6 +120,7 @@ struct App {
     bulb_mandel: bool,
     shadows: bool,
     ao: bool,
+    exposure: f32,
     clip_on: bool,
     clip_axis: u32,
     clip_offset: f32,
@@ -181,6 +182,7 @@ impl App {
             bulb_mandel: true,
             shadows: true,
             ao: true,
+            exposure: 1.4,
             clip_on: false,
             clip_axis: 2,
             clip_offset: 0.0,
@@ -587,7 +589,7 @@ impl App {
             cam_right: f3w(right, self.max_steps as f32),
             cam_up: f3w(up, self.level),
             bound,
-            misc2: [self.clip_on as u32 as f32, self.clip_axis as f32, self.clip_offset, 0.0],
+            misc2: [self.clip_on as u32 as f32, self.clip_axis as f32, self.clip_offset, self.exposure],
             fx: [self.power, self.bulb_mandel as u32 as f32, self.shadows as u32 as f32, self.ao as u32 as f32],
         }
     }
@@ -877,6 +879,7 @@ impl App {
                         .smallest_positive(1e-6)
                         .text("level set λ (G = λ)"),
                 );
+                ui.add(egui::Slider::new(&mut self.exposure, 0.3..=4.0).logarithmic(true).text("exposure"));
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.shadows, "soft shadows");
                     ui.checkbox(&mut self.ao, "ambient occlusion");

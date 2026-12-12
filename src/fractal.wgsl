@@ -36,7 +36,7 @@ struct U {
     cam_right: vec4f, // xyz, max steps
     cam_up: vec4f,    // xyz, level lambda
     bound: vec4f,     // bounding sphere center (slice coords), radius (<=0: empty)
-    misc2: vec4f,     // clip on, clip axis, clip offset, unused
+    misc2: vec4f,     // clip on, clip axis, clip offset, exposure (3D; 0 = 1)
     fx: vec4f,        // bulb power, bulb mandel mode, soft shadows on, ambient occlusion on
 };
 @group(0) @binding(0) var<uniform> u: U;
@@ -201,7 +201,7 @@ fn bulb_pow(z: vec4f, n: f32) -> vec4f {
     return pow(r, n) * vec4f(cos(n * psi) * u3, sin(n * psi));
 }
 
-const BAIL_BULB: f32 = 256.0;
+const BAIL_BULB: f32 = 1.0e4;  // larger bailout = smoother DE across iteration bands
 
 fn orbit_bulb(p: vec4f, maxit: i32) -> Orbit {
     let n = u.fx.x;
@@ -469,7 +469,7 @@ fn render3d(s: f32, t: f32) -> vec3f {
     let hpix = max(pix * lo * eps_k, 1e-5);
     var n: vec3f;
     if (i32(u.view.w) >= 3 || length(os.g) < 1e-20) {
-        n = fd_normal(ph, 0.5 * hpix);
+        n = fd_normal(ph, 1.5 * hpix);  // a few pixels wide: f32 finite differences get noisy below that
     } else {
         n = normalize(os.g);
     }
@@ -513,6 +513,16 @@ fn fs(in: VO) -> @location(0) vec4f {
     let s = in.uv.x * u.view.x;
     let t = in.uv.y;
     var col: vec3f;
-    if (u.misc.y > 2.5) { col = render3d(s, t); } else { col = render2d(s, t); }
+    if (u.misc.y > 2.5) {
+        col = render3d(s, t);
+        var e = u.misc2.w;
+        if (e <= 0.0) { e = 1.0; }
+        // exposure with a soft shoulder so highlights don't clip hard
+        let x = col * e;
+        col = x / (1.0 + 0.25 * x);
+        col = pow(clamp(col, vec3f(0.0), vec3f(1.0)), vec3f(0.9));
+    } else {
+        col = render2d(s, t);
+    }
     return vec4f(col, 1.0);
 }

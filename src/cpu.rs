@@ -30,7 +30,7 @@ pub struct Bulb {
     pub max_iter: u32,
 }
 
-const BAIL: f64 = 256.0;
+const BAIL: f64 = 1.0e4;
 
 pub fn bulb_pow(z: V4, n: f64) -> V4 {
     let r = norm4(z);
