@@ -501,7 +501,7 @@ fn render3d(s: f32, t: f32) -> vec3f {
         base = palette(u.color.x + 0.3);
     }
     if (mode == 1) { base = vec3f(0.8); }
-    var col = base * (0.22 * ao * sky(n) * 1.6 + 1.05 * diff * sh * (0.4 + 0.6 * ao));
+    var col = base * (0.30 * ao * sky(n) * 1.8 + 1.15 * diff * sh * (0.45 + 0.55 * ao));
     col += vec3f(0.35 * spec * sh);
     col += fres * sky(reflect(rd, n)) * 0.45 * ao;
     let fog = exp(-0.04 * lo);

@@ -52,26 +52,28 @@ Tests: `cargo test --release` (frame orthonormality + WGSL validation via naga).
 
 ## Automated flythrough videos
 
-`flythrough` renders a zooming flyby of a hyperbulb slice without a window and pipes it to ffmpeg
-(`sudo apt install ffmpeg`):
+`flythrough` renders a paced, four-act flyby of a hyperbulb or tessabulb without a window and pipes it to
+ffmpeg (`sudo apt install ffmpeg`):
 
-    cargo run --release --bin flythrough -- --seconds 30 --decades 3 --out fly.mp4
-    cargo run --release --bin flythrough -- --help        # all options
+    cargo run --release --bin flythrough -- --out fly.mp4                 # 90 s, all four phases
+    cargo run --release --bin flythrough -- --tessa --out tessa.mp4
+    cargo run --release --bin flythrough -- --size 640x360 --fps 15 --out preview.mp4   # quick preview
+    cargo run --release --bin flythrough -- --help
 
-To start from a view you like: in the app (Hyperbulb, 3D) press **Camera → Save view for flythrough**,
-then add `--view view.txt`. The flythrough looks at the center of the screen to start.
+Phases (`--phases 15,15,20,40` seconds, blended into each other):
+1. **Establish** – far away, whole object in frame, slow orbit (`--orbit`), visible breathing (`--breathe-far`).
+2. **Approach** – keep orbiting while easing in until the surface fills the view.
+3. **Surface flight** – terrain-following glide: hold an altitude above the nearest wall (`--altitude`), fly
+   forward along the tangent (`--speed`), heading wanders (`--turn`) and banks toward detail, camera looks
+   forward-and-down (`--look-down`).
+4. **Dive** – altitude decays by `--decades` powers of ten; probe rays prefer holes and tubes (`--cavity`).
+   Because altitude is the distance to the nearest wall, the camera centres itself inside tubes.
 
-How it works:
-- **Pivoted motion** – the slice origin is kept on the focus point, so 4D slice rotations (`--tilt`) and camera
-  drift (`--drift`) pivot about what you are looking at. Apparent motion is then the same at every zoom depth.
-- **Detail seeking** – every few frames a cone of probe rays scores surface hits by roughness (spread of normals),
-  openness and viewing angle; the gaze eases toward the best one (`--steer`).
-- **Clearance** – the camera dollies in on a log-uniform schedule but holds whenever another wall comes closer than
-  `--clearance` × view distance, then turns toward open space.
-- Iterations grow with depth (`--iters`, `--iters-per-decade`). Zoom is limited to ~4–5 decades by f32 precision.
+All motion is scale-invariant: slice tilts (`--tilt`) and camera drift pivot about the focus point, breathing
+(`--breathe` × view distance) and glide speed are proportional to the current altitude.
 
-- **Breathing** – the slice slides back and forth along the hidden axis by `--breathe` × view distance
-  (period `--breathe-period`), so it shrinks automatically as you zoom. Also available in the app (Auto-rotate panel).
-- `--tessa` flies through the tessabulb instead of the hyperbulb (views saved from the app pick the right one).
+To start from a view you like: in the app (hyperbulb or tessabulb, 3D) press **Camera → Save view for
+flythrough**, then add `--view view.txt` (starts at the surface flight: phases default to 0,0,10,40).
 
-Tips: `--ss 2` for supersampled final renders; `--seed N` for a different flight; lower `--tilt` for calmer slices.
+Iterations grow with depth (`--iters`, `--iters-per-decade`). Zoom is limited to ~4–5 decades by f32 precision.
+Tips: `--ss 2` for supersampled final renders; `--seed N` for a different flight.

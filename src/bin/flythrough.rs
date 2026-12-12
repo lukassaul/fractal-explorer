@@ -28,8 +28,16 @@ options (defaults in brackets):
   --out FILE          output video [flythrough.mp4]
   --size WxH          frame size [1280x720]
   --fps N             frames per second [30]
-  --seconds S         duration [30]
-  --decades Z         zoom depth over the whole video, in powers of 10 [3]
+  --phases A,B,C,D    seconds for: establish (whole object, orbit + breathing), approach,
+                      surface flight, dive  [15,15,20,40]; with --view: [0,0,10,40]
+  --decades Z         zoom depth during the dive, in powers of 10 [3]
+  --orbit R           orbit speed in the establish/approach phases, rad/s [0.15]
+  --speed R           forward glide speed, × altitude per second [0.8]
+  --turn R            how much the glide heading wanders, rad/s [0.25]
+  --look-down DEG     camera pitch below the glide direction [45]
+  --altitude K        surface-flight altitude as a fraction of the object radius [0.06]
+  --cavity W          preference for flying into holes and tubes during the dive [0.6]
+  --breathe-far A     breathing amplitude cap while far away (object units) [0.06]
   --tilt R            peak 4D slice rotation rate into w, rad/s [0.06]
   --drift R           peak camera orbit drift about the focus, rad/s [0.08]
   --steer R           how fast the gaze follows detail, 1/s [0.5]
@@ -54,8 +62,15 @@ struct Args {
     w: u32,
     h: u32,
     fps: f64,
-    seconds: f64,
+    phases: Option<[f64; 4]>,
     decades: f64,
+    orbit: f64,
+    strafe: f64,
+    turn: f64,
+    look_down: f64,
+    altitude: f64,
+    cavity: f64,
+    breathe_far: f64,
     tilt: f64,
     drift: f64,
     steer: f64,
@@ -83,8 +98,15 @@ fn parse_args() -> Args {
         w: 1280,
         h: 720,
         fps: 30.0,
-        seconds: 30.0,
+        phases: None,
         decades: 3.0,
+        orbit: 0.15,
+        strafe: 0.8,
+        turn: 0.25,
+        look_down: 45.0,
+        altitude: 0.06,
+        cavity: 0.6,
+        breathe_far: 0.06,
         tilt: 0.06,
         drift: 0.08,
         steer: 0.5,
@@ -128,7 +150,19 @@ fn parse_args() -> Args {
                 a.h = h.parse().unwrap();
             }
             "--fps" => a.fps = num(&v),
-            "--seconds" => a.seconds = num(&v),
+            "--phases" => {
+                let p: Vec<f64> = v.split(',').map(num).collect();
+                assert!(p.len() == 4, "--phases needs 4 numbers");
+                a.phases = Some([p[0], p[1], p[2], p[3]]);
+            }
+            "--seconds" => panic!("--seconds was replaced by --phases A,B,C,D"),
+            "--orbit" => a.orbit = num(&v),
+            "--speed" => a.strafe = num(&v),
+            "--turn" => a.turn = num(&v),
+            "--look-down" => a.look_down = num(&v),
+            "--altitude" => a.altitude = num(&v),
+            "--cavity" => a.cavity = num(&v),
+            "--breathe-far" => a.breathe_far = num(&v),
             "--decades" => a.decades = num(&v),
             "--tilt" => a.tilt = num(&v),
             "--drift" => a.drift = num(&v),
@@ -253,7 +287,7 @@ impl Planner {
     }
 
     /// Detail score of the surface hit along `dir` from the camera.
-    fn score(&self, dir: V3, s: f64) -> Option<f64> {
+    fn score(&self, dir: V3, s: f64, cavity: f64) -> Option<f64> {
         let cam = self.v;
         let t = self.march(cam, dir, 6.0 * s, 2e-3)?;
         let hit = add3(cam, mul3(dir, t));
@@ -281,12 +315,14 @@ impl Planner {
         rough /= 6.0;
         let open = (self.de3(add3(hit, mul3(n, 0.5 * t))) / (0.5 * t)).clamp(0.0, 1.0);
         let center = dot3(dir, self.l);
-        Some(rough * (0.25 + open) * facing.sqrt() + 0.12 * center)
+        // cavity preference: surfaces farther away than the current focus are holes / tube mouths
+        let deep = (t / s).ln().clamp(0.0, 2.0);
+        Some(rough * (0.25 + open) * facing.sqrt() + 0.12 * center + cavity * deep * open)
     }
 
-    fn retarget(&mut self, s: f64) {
+    fn retarget(&mut self, s: f64, cavity: f64) {
         let (t1, t2) = basis(self.l);
-        let mut best = (f64::MIN, self.l);
+        let mut best = (f64::MIN, unit3(sub3(self.center3(), self.v)));
         for k in 0..28 {
             let (alpha, beta) = if k == 0 {
                 (0.0, 0.0)
@@ -297,7 +333,7 @@ impl Planner {
                 mul3(self.l, alpha.cos()),
                 mul3(add3(mul3(t1, beta.cos()), mul3(t2, beta.sin())), alpha.sin()),
             ));
-            if let Some(sc) = self.score(dir, s) {
+            if let Some(sc) = self.score(dir, s, cavity) {
                 if sc > best.0 {
                     best = (sc, dir);
                 }
@@ -313,6 +349,11 @@ impl Planner {
         self.q = self.to4(f3);
         self.v = mul3(self.l, -s);
         Some(s)
+    }
+
+    /// Center of the object (the 4D origin's projection) in slice coords relative to the pivot.
+    fn center3(&self) -> V3 {
+        std::array::from_fn(|k| -dot4(self.q, self.frame.col(k)))
     }
 
     fn rotate_camera(&mut self, axis: V3, a: f64) {
@@ -335,6 +376,14 @@ fn read_view(path: &str) -> std::collections::HashMap<String, Vec<f64>> {
         .collect()
 }
 
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    if e1 <= e0 {
+        return if x >= e1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn main() {
     let a = parse_args();
     let mut rng = Rng(0x9E3779B97F4A7C15 ^ a.seed.wrapping_mul(0x2545F4914F6CDD1D));
@@ -347,6 +396,7 @@ fn main() {
     let mut frame = Frame4::identity();
     let mut q = [0.0; 4];
     let v: V3;
+    let from_view = a.view.is_some();
     if let Some(path) = &a.view {
         let m = read_view(path);
         bulb.kind = match m.get("algebra").map(|x| x[0] as i32) {
@@ -372,9 +422,13 @@ fn main() {
         v = [cp[0] - ct[0], cp[1] - ct[1], cp[2] - ct[2]];
     } else {
         let yaw = TAU * rng.next();
-        let pitch = 0.2 + 0.6 * rng.next();
-        v = mul3([pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos()], 2.6);
+        let pitch = 0.15 + 0.35 * rng.next();
+        v = [pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos()];
     }
+    let ph = a.phases.unwrap_or(if from_view { [0.0, 0.0, 10.0, 40.0] } else { [15.0, 15.0, 20.0, 40.0] });
+    let (t_ab, t_bc, t_cd) = (ph[0], ph[0] + ph[1], ph[0] + ph[1] + ph[2]);
+    let total = t_cd + ph[3];
+
     let l = unit3(mul3(v, -1.0));
     let mut pl = Planner {
         bulb,
@@ -387,22 +441,63 @@ fn main() {
         up: unit3(sub3([0.0, 1.0, 0.0], mul3(l, l[1]))),
         rng,
     };
-    let mut s = pl.repivot(norm3(v)).expect("the starting view does not look at the surface");
-    let s0 = s;
+    let r4 = if pl.bulb.mandel { 2.0 } else { 0.5 * (1.0 + (1.0 + 4.0 * norm4(pl.bulb.c)).sqrt()) } * 1.02;
 
-    let wob: Vec<Wobble> = (0..5).map(|_| Wobble::new(&mut pl.rng)).collect();
+    // object radius about the slice origin (probe from outside along many directions)
+    let mut r_obj: f64 = 0.0;
+    for k in 0..64 {
+        let z = 1.0 - 2.0 * (k as f64 + 0.5) / 64.0;
+        let ang = k as f64 * 2.399963;
+        let d = [(1.0 - z * z).sqrt() * ang.cos(), z, (1.0 - z * z).sqrt() * ang.sin()];
+        if let Some(t) = pl.march(mul3(d, r4), mul3(d, -1.0), r4, 1e-4) {
+            r_obj = r_obj.max(r4 - t);
+        }
+    }
+    let r_obj = r_obj.max(0.3);
+    let half_fov = 25f64.to_radians();
+    let s_far = 1.25 * r_obj / half_fov.tan();
+    let s_near = 1.6 * a.altitude * r_obj; // end of the approach (surface distance straight ahead)
+
+    // start: center mode (orbit about the object center) unless starting from a saved view
+    let mut surface_mode = from_view || t_bc <= 0.0;
+    if !surface_mode {
+        pl.v = mul3(unit3(v), s_far);
+        pl.l = unit3(mul3(pl.v, -1.0));
+        pl.lt = pl.l;
+        pl.dstar = pl.l;
+    }
+    let mut s = if surface_mode {
+        pl.repivot(norm3(pl.v)).expect("the starting view does not look at the surface")
+    } else {
+        pl.march(pl.v, pl.l, 2.0 * s_far, 1e-3).unwrap_or(s_far - r_obj)
+    };
+    let mut approach_t0: Option<f64> = None; // surface distance at the start of the approach
+    let alt_near = a.altitude * r_obj;
+    let mut s_dive0 = alt_near;
+    let mut dive_started = false;
+    let mut glide_init = false;
+    let mut glide_alt0 = alt_near;
+    let mut alt_target = alt_near;
+    let mut heading: V3 = [1.0, 0.0, 0.0];
+    let mut n_smooth: V3 = [0.0, 1.0, 0.0];
+    let mut s_alt = alt_near;
+    let mut breathe_phase = 0.0f64;
+
+    let wob: Vec<Wobble> = (0..8).map(|_| Wobble::new(&mut pl.rng)).collect();
 
     let (rw, rh) = (a.w * a.ss, a.h * a.ss);
     let renderer = Renderer::new(rw, rh);
     eprintln!("GPU: {}   render {}x{} -> {}x{}", renderer.adapter_name, rw, rh, a.w, a.h);
+    eprintln!(
+        "object radius {:.3}, phases: establish {}s, approach {}s, surface {}s, dive {}s ({} decades)",
+        r_obj, ph[0], ph[1], ph[2], ph[3], a.decades
+    );
 
-    let nframes = (a.seconds * a.fps).round() as usize;
+    let nframes = (total * a.fps).round() as usize;
     let dt = 1.0 / a.fps;
-    let zr = a.decades * std::f64::consts::LN_10 / a.seconds;
+    let zr = a.decades * std::f64::consts::LN_10 / ph[3].max(1e-3);
     let retarget_every = ((a.fps / 5.0).round() as usize).max(1);
-    let r4 = if pl.bulb.mandel { 2.0 } else { 0.5 * (1.0 + (1.0 + 4.0 * norm4(pl.bulb.c)).sqrt()) } * 1.02;
 
-    // output sink
     let mut ff = None;
     if a.frames.is_none() {
         let child = std::process::Command::new("ffmpeg")
@@ -423,69 +518,157 @@ fn main() {
     let t_start = std::time::Instant::now();
     for fi in 0..nframes {
         let t = fi as f64 * dt;
+        // phase weights, blended over a few seconds around each boundary
+        let w_orbit = 1.0 - smoothstep(t_bc - 3.0, t_bc + 1.0, t); // establish + approach
+        let w_surf = smoothstep(t_bc - 1.0, t_bc + 3.0, t) * (1.0 - smoothstep(t_cd - 2.0, t_cd + 6.0, t));
+        let w_dive = smoothstep(t_cd - 2.0, t_cd + 6.0, t);
+        let phase_name = if t < t_ab { "establish" } else if t < t_bc { "approach" } else if t < t_cd { "surface" } else { "dive" };
 
-        // 1. subtle 4D slice rotation about the focus (planes x-w, y-w, depth-w)
+        // 1. subtle 4D slice rotation about the current pivot (planes x-w, y-w, depth-w)
         for (k, &(i, j)) in [(0usize, 3usize), (1, 3), (2, 3)].iter().enumerate() {
             pl.frame.rotate(i, j, a.tilt * wob[k].at(t) * dt);
         }
         pl.frame.reorthonormalize();
 
-        // 1b. breathing: slide the slice along the hidden axis, amplitude ∝ view distance
+        // 1b. breathing along the hidden axis; amplitude ∝ view distance, capped while far away
         if a.breathe > 0.0 {
-            let w = TAU / a.breathe_period.max(0.5);
-            let d = a.breathe * s * ((w * (t + dt)).sin() - (w * t).sin());
+            let amp = (a.breathe * s).min(a.breathe_far);
+            let old = breathe_phase;
+            breathe_phase += dt * TAU / a.breathe_period.max(0.5);
+            let d = amp * (breathe_phase.sin() - old.sin());
             let h = pl.frame.col(3);
             for i in 0..4 {
                 pl.q[i] += d * h[i];
             }
         }
 
-        // 2. camera drift: orbit about the focus (yaw about up, pitch about right)
         let right = unit3(cross3(pl.l, pl.up));
         let up = pl.up;
-        pl.rotate_camera(up, a.drift * wob[3].at(t) * dt);
-        pl.rotate_camera(right, 0.5 * a.drift * wob[4].at(t) * dt);
 
-        // 3. detail seeking: cone of probes, then two cascaded smoothing filters on the gaze
-        if fi % retarget_every == 0 {
-            pl.retarget(s);
-        }
-        let k = 1.0 - (-a.steer * dt * 2.0).exp();
-        pl.lt = unit3(add3(pl.lt, mul3(sub3(pl.dstar, pl.lt), k)));
-        let cam_world = pl.v;
-        pl.l = unit3(add3(pl.l, mul3(sub3(pl.lt, pl.l), k)));
-        pl.v = cam_world;
-        if let Some(ns) = pl.repivot(s) {
-            s = ns;
-        }
-
-        // 4. dolly in on the log-uniform schedule, keeping clearance from other walls
-        let s_sched = s0 * (-zr * t).exp();
-        let gain = (s / s_sched).powf(1.5).clamp(0.2, 4.0);
-        let mut m = s * (1.0 - (-zr * dt).exp()) * gain;
-        let mut moved = false;
-        for _ in 0..6 {
-            let cam_new = add3(pl.v, mul3(pl.l, m));
-            if pl.de3(cam_new) >= a.clearance * (s - m) {
-                pl.v = cam_new;
-                s -= m;
-                moved = true;
-                break;
+        if !surface_mode {
+            // ---------- establish / approach: orbit the object center ----------
+            pl.rotate_camera(up, a.orbit * dt);
+            pl.rotate_camera(right, 0.3 * a.orbit * wob[3].at(t) * dt);
+            let sc = norm3(pl.v);
+            let hit = pl.march(pl.v, pl.l, 2.0 * sc, 1e-3);
+            if t >= t_ab {
+                if let Some(th) = hit {
+                    let t0 = *approach_t0.get_or_insert(th);
+                    let u = smoothstep(t_ab, t_bc, t);
+                    let target = (t0.ln() + (s_near.ln() - t0.ln()) * u).exp();
+                    let new_sc = (sc - 0.15 * (th - target)).max(0.05 * r_obj);
+                    pl.v = mul3(pl.l, -new_sc);
+                }
             }
-            m *= 0.5;
+            s = hit.unwrap_or(sc);
+            if t >= t_bc {
+                if let Some(ns) = pl.repivot(s) {
+                    s = ns;
+                    surface_mode = true;
+                }
+            }
+        } else {
+            // ---------- surface flight + dive: terrain-following glide ----------
+            // altitude = distance to the nearest wall (DE at the camera). Fly forward along the local
+            // tangent, look forward-and-down, bank toward detail. Lowering the altitude in the dive
+            // makes the camera descend, and inside a tube it centres itself between the walls.
+            let ramp = smoothstep(t_bc, t_bc + 4.0, t).max(if from_view { 1.0 } else { 0.0 });
+            let alt = pl.de3(pl.v).max(1e-12);
+            if !glide_init {
+                glide_init = true;
+                glide_alt0 = alt;
+                let n0 = unit3(sub3(pl.v, pl.center3()));
+                n_smooth = n0;
+                heading = unit3(sub3(right, mul3(n0, dot3(right, n0))));
+            }
+            if t >= t_cd && !dive_started {
+                dive_started = true;
+                s_dive0 = alt_target;
+            }
+            alt_target = if dive_started {
+                let tau = t - t_cd;
+                let eased = tau - 3.0 * (1.0 - (-tau / 3.0).exp());
+                s_dive0 * (-zr * eased.max(0.0)).exp()
+            } else {
+                // ease from wherever the approach left us to the cruising altitude
+                let u = smoothstep(t_bc, t_bc + 5.0, t).max(if from_view { 1.0 } else { 0.0 });
+                (glide_alt0.ln() + (alt_near.ln() - glide_alt0.ln()) * u).exp()
+            };
+
+            // two normals: the local one (nearest wall) drives the altitude hold; a steadied "up"
+            // (blend of the radial direction from the object centre and a coarse local normal,
+            // smoothed in time) orients the glide so spires and bumps don't swing the horizon
+            let n_local = pl.normal(pl.v, 0.05 * alt);
+            let n_coarse = pl.normal(pl.v, 0.7 * alt);
+            let radial = unit3(sub3(pl.v, pl.center3()));
+            let wr = 0.65 * (1.0 - w_dive) + 0.1;
+            let n_target = unit3(add3(mul3(radial, wr), mul3(n_coarse, 1.0 - wr)));
+            let kn = 1.0 - (-1.5 * dt).exp();
+            n_smooth = unit3(add3(n_smooth, mul3(sub3(n_target, n_smooth), kn)));
+            let n = n_smooth;
+            // heading: stay tangent, wander slowly, bank toward the best detail direction
+            heading = unit3(sub3(heading, mul3(n, dot3(heading, n))));
+            heading = rot3(heading, n, a.turn * wob[6].at(t) * dt);
+            if fi % retarget_every == 0 {
+                let cav = 0.15 * w_surf + a.cavity * w_dive;
+                pl.retarget(s, cav);
+            }
+            let want = sub3(pl.dstar, mul3(n, dot3(pl.dstar, n)));
+            if norm3(want) > 1e-6 {
+                let kb = 1.0 - (-a.steer * (0.5 + w_dive) * dt).exp();
+                heading = unit3(add3(heading, mul3(sub3(unit3(want), heading), kb)));
+            }
+
+            // altitude hold (push away from / toward the nearest wall)
+            let ka = 1.0 - (-2.0 * dt).exp();
+            let mut p_new = add3(pl.v, mul3(n_local, (alt_target - alt) * ka));
+            // forward motion, speed ∝ altitude so it reads the same at every depth
+            let speed = a.strafe * ramp * alt;
+            // obstacle ahead: shorten the step and climb a little (the look direction stays level)
+            let mut climb = 0.0;
+            let mut step = mul3(heading, speed * dt);
+            for _ in 0..5 {
+                if pl.de3(add3(p_new, add3(step, mul3(n_local, climb)))) > 0.5 * alt_target.min(alt) {
+                    break;
+                }
+                step = mul3(step, 0.5);
+                climb += 0.25 * alt;
+            }
+            step = add3(step, mul3(n_local, climb));
+            p_new = add3(p_new, step);
+            if pl.de3(p_new) > 0.0 {
+                pl.v = p_new;
+            }
+
+            // look forward and down, blended toward the detail target in the dive
+            let beta = (a.look_down + 15.0 * w_dive).to_radians();
+            let glide_dir = unit3(sub3(mul3(heading, beta.cos()), mul3(n, beta.sin())));
+            let target_dir = unit3(add3(mul3(glide_dir, 1.0 - 0.5 * w_dive), mul3(pl.dstar, 0.5 * w_dive)));
+            let kl = 1.0 - (-1.2 * dt).exp();
+            pl.lt = unit3(add3(pl.lt, mul3(sub3(target_dir, pl.lt), kl)));
+            pl.l = unit3(add3(pl.l, mul3(sub3(pl.lt, pl.l), kl)));
+            if let Some(ns) = pl.repivot(4.0 * alt) {
+                s = ns;
+            }
+            // camera drift is replaced by the glide; keep the up vector level with the surface
+            let up_t = unit3(sub3(n, mul3(pl.l, dot3(n, pl.l))));
+            let ku = 1.0 - (-0.8 * dt).exp();
+            pl.up = unit3(add3(pl.up, mul3(sub3(up_t, pl.up), ku)));
+            s_alt = alt;
+            if std::env::var("FLY_DEBUG").is_ok() && fi % 10 == 0 {
+                eprintln!(
+                    "dbg t {:.1} alt {:.3} r_cam {:.3} look·(-radial) {:+.2} look·(-n) {:+.2} up·radial {:+.2} s {:.3}",
+                    t, alt, norm3(sub3(pl.v, pl.center3())), -dot3(pl.l, radial), -dot3(pl.l, n), dot3(pl.up, radial), s
+                );
+            }
         }
-        if !moved {
-            // boxed in: turn the gaze toward open space
-            let g = pl.normal(pl.v, 0.01 * s);
-            pl.lt = unit3(add3(pl.lt, mul3(g, 0.05)));
-        }
+        let _ = w_orbit;
         pl.up = unit3(sub3(pl.up, mul3(pl.l, dot3(pl.up, pl.l))));
 
-        // 5. iterations grow with zoom depth
-        let depth = (s0 / s).log10().max(0.0);
+        // iterations grow with zoom depth below the surface-flight altitude
+        let depth = (alt_near / s_alt).log10().max(0.0);
         pl.bulb.max_iter = (a.iters + a.iters_per_decade * depth).round() as u32;
 
-        // 6. render
         let u = uniforms(&pl, &a, rh, r4);
         let px = renderer.render(&u);
         let out = if a.ss > 1 { downsample(&px, rw, rh, a.ss) } else { px };
@@ -494,22 +677,20 @@ fn main() {
             None => write_ppm(&format!("{}/frame{:05}.ppm", a.frames.as_ref().unwrap(), fi), &out, a.w, a.h),
         }
 
-        if fi % 10 == 0 || fi + 1 == nframes {
+        if fi % 30 == 0 || fi + 1 == nframes {
             let el = t_start.elapsed().as_secs_f64();
             let eta = el / (fi + 1) as f64 * (nframes - fi - 1) as f64;
             eprintln!(
-                "frame {:>5}/{}  zoom 10^{:.2}  view dist {:.3e}  iters {:>3}  {:.2} s/frame  ETA {:.0}s",
+                "frame {:>5}/{}  t {:>5.1}s  {:<9}  altitude {:.3e}  iters {:>3}  {:.2} s/frame  ETA {:.0}s",
                 fi + 1,
                 nframes,
-                depth,
-                s,
+                t,
+                phase_name,
+                if surface_mode { s_alt } else { s },
                 pl.bulb.max_iter,
                 el / (fi + 1) as f64,
                 eta
             );
-        }
-        if s < 2e-5 * s0.max(1.0) {
-            eprintln!("note: below ~1e-5 the f32 shader runs out of precision (deep zoom comes later)");
         }
     }
     if let Some(mut child) = ff {
