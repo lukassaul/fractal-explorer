@@ -4,8 +4,26 @@
 pub type V3 = [f64; 3];
 pub type V4 = [f64; 4];
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum BulbKind {
+    /// 4D hyperspherical bulb (algebra 3); w = 0 slice is the Mandelbulb.
+    Hyper,
+    /// Tessarine bulb (algebra 4): Hopf-coordinate power in idempotent coordinates.
+    Tessa,
+}
+
+impl BulbKind {
+    pub fn algebra_id(self) -> f32 {
+        match self {
+            BulbKind::Hyper => 3.0,
+            BulbKind::Tessa => 4.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Bulb {
+    pub kind: BulbKind,
     pub power: f64,
     pub mandel: bool,
     pub c: V4,
@@ -34,9 +52,56 @@ pub fn bulb_pow(z: V4, n: f64) -> V4 {
     ]
 }
 
+pub fn to_idem(p: V4) -> V4 {
+    // bicomplex z1 + z2 j -> (z1 - i z2, z1 + i z2)
+    [p[0] + p[3], p[1] - p[2], p[0] - p[3], p[1] + p[2]]
+}
+
+pub fn tbulb_pow(w: V4, n: f64) -> V4 {
+    let a1 = (w[0] * w[0] + w[1] * w[1]).sqrt();
+    let a2 = (w[2] * w[2] + w[3] * w[3]).sqrt();
+    let r = (a1 * a1 + a2 * a2).sqrt();
+    if r < 1e-300 {
+        return [0.0; 4];
+    }
+    let chi = a2.atan2(a1);
+    let al = w[1].atan2(w[0]);
+    let be = w[3].atan2(w[2]);
+    let rn = r.powf(n);
+    let (c1, c2) = (rn * (n * chi).cos(), rn * (n * chi).sin());
+    [c1 * (n * al).cos(), c1 * (n * al).sin(), c2 * (n * be).cos(), c2 * (n * be).sin()]
+}
+
 impl Bulb {
     /// Classic distance estimate (0 inside).
     pub fn de(&self, p: V4) -> f64 {
+        match self.kind {
+            BulbKind::Hyper => self.de_hyper(p),
+            BulbKind::Tessa => self.de_tessa(p),
+        }
+    }
+
+    fn de_tessa(&self, p: V4) -> f64 {
+        let n = self.power;
+        let s2 = std::f64::consts::SQRT_2;
+        let mut z = to_idem(p);
+        let c = if self.mandel { z } else { to_idem(self.c) };
+        let mut dr = s2;
+        for _ in 0..self.max_iter {
+            let r = norm4(z);
+            dr = n * r.max(1e-300).powf(n - 1.0) * dr + if self.mandel { s2 } else { 0.0 };
+            let zn = tbulb_pow(z, n);
+            z = [zn[0] + c[0], zn[1] + c[1], zn[2] + c[2], zn[3] + c[3]];
+            let r2 = dot4(z, z);
+            if r2 > BAIL {
+                let r = r2.sqrt();
+                return 0.5 * r * r.ln() / dr;
+            }
+        }
+        0.0
+    }
+
+    fn de_hyper(&self, p: V4) -> f64 {
         let n = self.power;
         let c = if self.mandel { p } else { self.c };
         let mut z = p;

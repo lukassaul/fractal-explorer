@@ -11,6 +11,9 @@
 //   3  Hyperbulb  : 4D Mandelbulb. Power n multiplies all three hyperspherical angles; the slice
 //                   w = 0 is exactly the classic (White–Nylander) Mandelbulb. Mandel mode: c = p.
 //                   Julia mode: z0 = p, c = cparam. Not an algebra, so it uses the classic DE.
+//   4  Tessabulb  : tessarine bulb. In idempotent coords w = (z1, z2) = r (cos χ e^{iα}, sin χ e^{iβ})
+//                   (Hopf coordinates); the power multiplies α, β AND the mixing angle χ by n,
+//                   which couples the two complex factors (plain w^n would leave a product set).
 //
 // Every orbit carries the three directional derivatives dz/dx_k (exact product rule per algebra),
 // i.e. the 4x3 Jacobian of the orbit w.r.t. slice coordinates. DE methods:
@@ -223,6 +226,43 @@ fn orbit_bulb(p: vec4f, maxit: i32) -> Orbit {
     return o;
 }
 
+fn tbulb_pow(w: vec4f, n: f32) -> vec4f {
+    let a1 = length(w.xy);
+    let a2 = length(w.zw);
+    let r = sqrt(a1 * a1 + a2 * a2);
+    if (r < 1e-20) { return vec4f(0.0); }
+    let chi = atan2(a2, a1);
+    let al = atan2(w.y, w.x);
+    let be = atan2(w.w, w.z);
+    let rn = pow(r, n);
+    return rn * vec4f(cos(n * chi) * vec2f(cos(n * al), sin(n * al)), sin(n * chi) * vec2f(cos(n * be), sin(n * be)));
+}
+
+fn orbit_tbulb(p: vec4f, maxit: i32) -> Orbit {
+    // idempotent coordinates scale lengths by sqrt(2): dr starts at sqrt(2) so the DE is in slice units
+    let n = u.fx.x;
+    let mandel = u.fx.y > 0.5;
+    var z = to_idem(p);
+    var c = to_idem(u.cparam);
+    if (mandel) { c = z; }
+    let s2 = 1.41421356;
+    var dr = s2;
+    var o = new_orbit(maxit);
+    o.trap = 0.5 * dot(z, z);
+    for (var i = 0; i < maxit; i++) {
+        let r = length(z);
+        dr = n * pow(max(r, 1e-20), n - 1.0) * dr + select(0.0, s2, mandel);
+        z = tbulb_pow(z, n) + c;
+        let r2 = dot(z, z);
+        o.trap = min(o.trap, 0.5 * r2);
+        if (r2 > BAIL_BULB) { o.escaped = true; o.n = f32(i); o.r2 = r2; break; }
+    }
+    o.dr = dr;
+    o.dmax = dr;
+    o.zfin = z;
+    return o;
+}
+
 fn orbit_at(x: vec3f) -> Orbit {
     let p = u.origin + x.x * u.a1 + x.y * u.a2 + x.z * u.a3;
     let maxit = i32(u.view.z);
@@ -230,13 +270,14 @@ fn orbit_at(x: vec3f) -> Orbit {
     if (alg == 0) { return orbit_c2(p, maxit); }
     if (alg == 1) { return orbit_quat(p, maxit); }
     if (alg == 2) { return orbit_tess(p, maxit); }
-    return orbit_bulb(p, maxit);
+    if (alg == 3) { return orbit_bulb(p, maxit); }
+    return orbit_tbulb(p, maxit);
 }
 
 fn de(o: Orbit) -> f32 {
     if (!o.escaped) { return 0.0; }
     var method = i32(u.misc.z);
-    if (i32(u.view.w) == 3) { method = 0; }   // hyperbulb: classic DE only
+    if (i32(u.view.w) >= 3) { method = 0; }   // bulbs: classic DE only
     let r = sqrt(o.r2);
     let lr = log(r);
     if (method == 0) { return 0.5 * r * lr / max(o.dr, 1e-30); }
@@ -257,7 +298,7 @@ fn palette(t: f32) -> vec3f {
 
 fn smooth_n(o: Orbit) -> f32 {
     var pw = 2.0;
-    if (i32(u.view.w) == 3) { pw = u.fx.x; }
+    if (i32(u.view.w) >= 3) { pw = u.fx.x; }
     return o.n + 1.0 - log(max(log(sqrt(o.r2)), 1e-6)) / log(pw);
 }
 
@@ -427,7 +468,7 @@ fn render3d(s: f32, t: f32) -> vec3f {
     // normal: analytic potential gradient where available, finite differences otherwise
     let hpix = max(pix * lo * eps_k, 1e-5);
     var n: vec3f;
-    if (i32(u.view.w) == 3 || length(os.g) < 1e-20) {
+    if (i32(u.view.w) >= 3 || length(os.g) < 1e-20) {
         n = fd_normal(ph, 0.5 * hpix);
     } else {
         n = normalize(os.g);

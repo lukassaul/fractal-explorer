@@ -18,15 +18,20 @@ enum Algebra {
     Quaternion,
     Tessarine,
     Bulb,
+    TessaBulb,
 }
 
 impl Algebra {
+    fn is_bulb(self) -> bool {
+        matches!(self, Algebra::Bulb | Algebra::TessaBulb)
+    }
     fn id(self) -> f32 {
         match self {
             Algebra::C2 => 0.0,
             Algebra::Quaternion => 1.0,
             Algebra::Tessarine => 2.0,
             Algebra::Bulb => 3.0,
+            Algebra::TessaBulb => 4.0,
         }
     }
     fn axis_names(self) -> [&'static str; 4] {
@@ -35,6 +40,7 @@ impl Algebra {
             Algebra::Quaternion => ["1", "i", "j", "k"],
             Algebra::Tessarine => ["1", "i", "j", "ij"],
             Algebra::Bulb => ["x", "y", "z", "w"],
+            Algebra::TessaBulb => ["1", "i", "j", "ij"],
         }
     }
 }
@@ -124,6 +130,9 @@ struct App {
     // animation
     status: String,
     spin: bool,
+    breathe_amp: f32,
+    breathe_period: f32,
+    breathe_phase: f64,
     spin_speeds: [f32; 6],
     turntable: f32,
 }
@@ -180,6 +189,9 @@ impl App {
             interacting: false,
             status: String::new(),
             spin: false,
+            breathe_amp: 0.0,
+            breathe_period: 6.0,
+            breathe_phase: 0.0,
             spin_speeds: [0.0, 0.2, 0.0, 0.0, 0.0, 0.0],
             turntable: 0.0,
         };
@@ -296,7 +308,9 @@ impl App {
 
     /// Classic power-8 Mandelbulb: the w = 0 slice of the hyperbulb.
     fn preset_mandelbulb(&mut self) {
-        self.algebra = Algebra::Bulb;
+        if !self.algebra.is_bulb() {
+            self.algebra = Algebra::Bulb;
+        }
         self.power = 8.0;
         self.bulb_mandel = true;
         self.dim = Dim::D3;
@@ -346,7 +360,7 @@ impl App {
         self.max_iter = match (self.dim, self.algebra) {
             (Dim::D2, Algebra::C2 | Algebra::Quaternion | Algebra::Tessarine) => 200,
             (Dim::D3, Algebra::C2) => 60,
-            (Dim::D2, Algebra::Bulb) | (Dim::D3, Algebra::Bulb) => 12,
+            (_, Algebra::Bulb | Algebra::TessaBulb) => 12,
             (Dim::D3, _) => 24,
         };
     }
@@ -388,7 +402,7 @@ impl App {
                 let (r1, r2) = (rad(b1, c1), rad(b2, c2));
                 ((r1 * r1 + r2 * r2) / 2.0).sqrt()
             }
-            Algebra::Bulb => {
+            Algebra::Bulb | Algebra::TessaBulb => {
                 if self.bulb_mandel {
                     2.0
                 } else {
@@ -559,7 +573,7 @@ impl App {
             a2: f4(a[1]),
             a3: f4(a[2]),
             cparam: self.cparam,
-            bparam: if matches!(self.algebra, Algebra::C2 | Algebra::Bulb) { [0.0; 4] } else { self.bparam },
+            bparam: if self.algebra == Algebra::C2 || self.algebra.is_bulb() { [0.0; 4] } else { self.bparam },
             view: [rect.width() / rect.height(), self.scale as f32, self.max_iter as f32, self.algebra.id()],
             color: [self.shift, self.density, self.mode as f32, self.edge],
             misc: [
@@ -677,8 +691,9 @@ impl App {
         ui.radio_value(&mut self.algebra, Algebra::Quaternion, "Quaternion  q² + bq + c");
         ui.radio_value(&mut self.algebra, Algebra::Tessarine, "Tessarine  w² + bw + c");
         ui.radio_value(&mut self.algebra, Algebra::Bulb, "Hyperbulb  (4D Mandelbulb, power n)");
+        ui.radio_value(&mut self.algebra, Algebra::TessaBulb, "Tessabulb  (tessarine bulb, Hopf power)");
         if self.algebra != before {
-            if self.algebra == Algebra::Bulb {
+            if self.algebra.is_bulb() {
                 self.mode = 4;
             }
             self.default_iters();
@@ -690,7 +705,7 @@ impl App {
             if self.dim == Dim::D2 {
                 ui.small("Right-click swaps to the orthogonal plane through the clicked point.");
             }
-        } else if self.algebra == Algebra::Bulb {
+        } else if self.algebra.is_bulb() {
             ui.add(egui::Slider::new(&mut self.power, 2.0..=16.0).text("power n"));
             ui.horizontal(|ui| {
                 ui.radio_value(&mut self.bulb_mandel, true, "Mandelbrot-type (c = p)");
@@ -701,7 +716,11 @@ impl App {
                     ui.add(egui::Slider::new(&mut self.cparam[k], -1.5..=1.5).text(format!("c {}", names[k])));
                 }
             }
-            ui.small("w = 0 slice is the classic Mandelbulb; tilt into w to leave it.");
+            if self.algebra == Algebra::Bulb {
+                ui.small("w = 0 slice is the classic Mandelbulb; tilt into w to leave it.");
+            } else {
+                ui.small("Hopf power: multiplies both phases and the mixing angle χ of the tessarine.");
+            }
         } else {
             ui.label("c");
             for k in 0..4 {
@@ -723,6 +742,11 @@ impl App {
                     self.preset_mandelbrot_full();
                 }
                 if ui.button("Mandelbulb").on_hover_text("power-8 Mandelbulb in 3D").clicked() {
+                    self.algebra = Algebra::Bulb;
+                    self.preset_mandelbulb();
+                }
+                if ui.button("Tessabulb").on_hover_text("power-8 tessarine bulb in 3D").clicked() {
+                    self.algebra = Algebra::TessaBulb;
                     self.preset_mandelbulb();
                 }
             });
@@ -796,7 +820,7 @@ impl App {
                     }
                 });
                 ui.add(egui::Slider::new(&mut self.cam.fov_deg, 10.0..=100.0).text("field of view°"));
-                ui.add_enabled_ui(self.algebra == Algebra::Bulb, |ui| {
+                ui.add_enabled_ui(self.algebra.is_bulb(), |ui| {
                     if ui
                         .button("💾 Save view for flythrough")
                         .on_hover_text("writes view.txt; the flythrough starts here, looking at the center of the screen")
@@ -857,8 +881,8 @@ impl App {
                     ui.checkbox(&mut self.shadows, "soft shadows");
                     ui.checkbox(&mut self.ao, "ambient occlusion");
                 });
-                if self.algebra == Algebra::Bulb {
-                    ui.small("Hyperbulb always uses the classic DE (not an algebra).");
+                if self.algebra.is_bulb() {
+                    ui.small("Bulbs always use the classic DE (not an algebra).");
                 }
                 ui.small("Tip: color mode “steps” shows where rays struggle.");
                 ui.separator();
@@ -891,6 +915,9 @@ impl App {
             if self.dim == Dim::D3 {
                 ui.add(egui::Slider::new(&mut self.turntable, -1.0..=1.0).text("camera turntable"));
             }
+            ui.add(egui::Slider::new(&mut self.breathe_amp, 0.0..=1.0).text("breathing (× view size)"))
+                .on_hover_text("slide the slice back and forth along the hidden axis; scales with zoom");
+            ui.add(egui::Slider::new(&mut self.breathe_period, 1.0..=30.0).text("breathing period s"));
         });
 
         egui::CollapsingHeader::new("Iteration & color").default_open(true).show(ui, |ui| {
@@ -949,6 +976,21 @@ impl eframe::App for App {
                 }
                 if self.dim == Dim::D3 {
                     self.cam.yaw = wrap_angle(self.cam.yaw + self.turntable as f64 * dt);
+                }
+                // breathing: slide the slice along the hidden axis, amplitude ∝ view scale
+                if self.breathe_amp > 0.0 {
+                    let old = self.breathe_phase;
+                    self.breathe_phase = (old + dt * std::f64::consts::TAU / self.breathe_period.max(0.5) as f64)
+                        % std::f64::consts::TAU;
+                    let (hidden, len) = match self.dim {
+                        Dim::D2 => (2, self.scale),
+                        Dim::D3 => (3, self.cam.dist),
+                    };
+                    let d = self.breathe_amp as f64 * len * (self.breathe_phase.sin() - old.sin());
+                    let h = self.fr().col(hidden);
+                    for k in 0..4 {
+                        self.origin[k] += d * h[k];
+                    }
                 }
                 self.interacting = true;
                 ctx.request_repaint();

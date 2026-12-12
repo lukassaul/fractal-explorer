@@ -34,6 +34,9 @@ options (defaults in brackets):
   --drift R           peak camera orbit drift about the focus, rad/s [0.08]
   --steer R           how fast the gaze follows detail, 1/s [0.5]
   --clearance K       min (distance to nearest wall) / (view distance) [0.3]
+  --breathe A         breathing: slide the slice along the hidden axis by A × view distance [0.25]
+  --breathe-period S  breathing period in seconds [7]
+  --tessa             use the tessarine bulb instead of the hyperbulb
   --power N           bulb power [8]
   --julia a,b,c,d     Julia-type hyperbulb with this c (default: Mandelbrot-type)
   --view FILE         start from a view saved in the app (\"Save view for flythrough\")
@@ -58,6 +61,9 @@ struct Args {
     steer: f64,
     clearance: f64,
     power: f64,
+    breathe: f64,
+    breathe_period: f64,
+    tessa: bool,
     julia: Option<V4>,
     view: Option<String>,
     seed: u64,
@@ -84,6 +90,9 @@ fn parse_args() -> Args {
         steer: 0.5,
         clearance: 0.3,
         power: 8.0,
+        breathe: 0.25,
+        breathe_period: 7.0,
+        tessa: false,
         julia: None,
         view: None,
         seed: 1,
@@ -105,6 +114,11 @@ fn parse_args() -> Args {
             print!("{HELP}");
             std::process::exit(0);
         }
+        if k == "--tessa" {
+            a.tessa = true;
+            i += 1;
+            continue;
+        }
         let v = args.get(i + 1).cloned().unwrap_or_else(|| panic!("missing value for {k}"));
         match k {
             "--out" => a.out = v,
@@ -121,6 +135,8 @@ fn parse_args() -> Args {
             "--steer" => a.steer = num(&v),
             "--clearance" => a.clearance = num(&v),
             "--power" => a.power = num(&v),
+            "--breathe" => a.breathe = num(&v),
+            "--breathe-period" => a.breathe_period = num(&v),
             "--julia" => {
                 let c: Vec<f64> = v.split(',').map(num).collect();
                 a.julia = Some([c[0], c[1], c[2], c[3]]);
@@ -326,15 +342,18 @@ fn main() {
         rng.next();
     }
 
-    let mut bulb = Bulb { power: a.power, mandel: a.julia.is_none(), c: a.julia.unwrap_or([0.0; 4]), max_iter: a.iters as u32 };
+    let kind = if a.tessa { BulbKind::Tessa } else { BulbKind::Hyper };
+    let mut bulb = Bulb { kind, power: a.power, mandel: a.julia.is_none(), c: a.julia.unwrap_or([0.0; 4]), max_iter: a.iters as u32 };
     let mut frame = Frame4::identity();
     let mut q = [0.0; 4];
     let v: V3;
     if let Some(path) = &a.view {
         let m = read_view(path);
-        if m.get("algebra").map(|x| x[0] as i32) != Some(3) {
-            panic!("the flythrough currently supports hyperbulb views only (algebra 3)");
-        }
+        bulb.kind = match m.get("algebra").map(|x| x[0] as i32) {
+            Some(3) => BulbKind::Hyper,
+            Some(4) => BulbKind::Tessa,
+            _ => panic!("the flythrough supports hyperbulb and tessabulb views only"),
+        };
         bulb.power = m["power"][0];
         bulb.mandel = m["mandel"][0] != 0.0;
         let c = &m["c"];
@@ -410,6 +429,16 @@ fn main() {
             pl.frame.rotate(i, j, a.tilt * wob[k].at(t) * dt);
         }
         pl.frame.reorthonormalize();
+
+        // 1b. breathing: slide the slice along the hidden axis, amplitude ∝ view distance
+        if a.breathe > 0.0 {
+            let w = TAU / a.breathe_period.max(0.5);
+            let d = a.breathe * s * ((w * (t + dt)).sin() - (w * t).sin());
+            let h = pl.frame.col(3);
+            for i in 0..4 {
+                pl.q[i] += d * h[i];
+            }
+        }
 
         // 2. camera drift: orbit about the focus (yaw about up, pitch about right)
         let right = unit3(cross3(pl.l, pl.up));
@@ -513,7 +542,7 @@ fn uniforms(pl: &Planner, a: &Args, rh: u32, r4: f64) -> Uniforms {
         a3: f4(cols[2]),
         cparam: f4(b.c),
         bparam: [0.0; 4],
-        view: [a.w as f32 / a.h as f32, 1.5, b.max_iter as f32, 3.0],
+        view: [a.w as f32 / a.h as f32, 1.5, b.max_iter as f32, b.kind.algebra_id()],
         color: [a.shift, a.density, 4.0, 1.0],
         misc: [rh as f32, 3.0, 0.0, 0.9],
         cam_pos: f3w(pl.v, 1.0),

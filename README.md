@@ -6,6 +6,10 @@ symmetry that makes classic quaternion Julia sets surfaces of revolution.
 
 Plus the **hyperbulb**: a 4D Mandelbulb whose power map multiplies all three hyperspherical angles.
 Its w = 0 slice is exactly the power-n Mandelbulb; tilting the slice into w shows new 4D structure.
+And the **tessabulb**: a tessarine bulb. In idempotent (Hopf) coordinates
+w = r(cos χ e^{iα}, sin χ e^{iβ}); the power multiplies α, β *and* the mixing angle χ, coupling the two
+complex factors that plain tessarine powers keep separate.
+
 Shading: orbit-trap colouring, soft shadows, ambient occlusion, Fresnel sky reflection.
 
 ## 3D renderer
@@ -65,5 +69,9 @@ How it works:
 - **Clearance** – the camera dollies in on a log-uniform schedule but holds whenever another wall comes closer than
   `--clearance` × view distance, then turns toward open space.
 - Iterations grow with depth (`--iters`, `--iters-per-decade`). Zoom is limited to ~4–5 decades by f32 precision.
+
+- **Breathing** – the slice slides back and forth along the hidden axis by `--breathe` × view distance
+  (period `--breathe-period`), so it shrinks automatically as you zoom. Also available in the app (Auto-rotate panel).
+- `--tessa` flies through the tessabulb instead of the hyperbulb (views saved from the app pick the right one).
 
 Tips: `--ss 2` for supersampled final renders; `--seed N` for a different flight; lower `--tilt` for calmer slices.
