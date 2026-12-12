@@ -180,7 +180,7 @@ impl App {
             level: 0.0,
             power: 8.0,
             bulb_mandel: true,
-            shadows: true,
+            shadows: false,
             ao: true,
             exposure: 1.4,
             clip_on: false,

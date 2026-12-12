@@ -4,6 +4,9 @@
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 
+/// Rows per GPU submission when drawing the fractal (see `prepare`).
+const STRIP_ROWS: u32 = 96;
+
 pub const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub use hyperjulia::uniforms::Uniforms;
@@ -178,20 +181,42 @@ impl egui_wgpu::CallbackTrait for FractalCallback {
             r.target = Some(Target { size: self.size, view, blit_bg });
         }
 
+        // Draw the fractal in horizontal strips, each submitted and finished separately, so no
+        // single GPU job runs long enough to trip the driver watchdog (amdgpu resets the device
+        // after ~10 s, which egui then reports as a failed staging buffer).
+        let _ = encoder;
         let target = r.target.as_ref().unwrap();
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("fractal pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&r.pipeline);
-        pass.set_bind_group(0, &r.bind_group, &[]);
-        pass.draw(0..3, 0..1);
+        let (w, h) = self.size;
+        let strip = STRIP_ROWS.min(h);
+        let mut y0 = 0;
+        while y0 < h {
+            let rows = strip.min(h - y0);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fractal strip") });
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("fractal pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: if y0 == 0 { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&r.pipeline);
+                pass.set_bind_group(0, &r.bind_group, &[]);
+                pass.set_scissor_rect(0, y0, w, rows);
+                pass.draw(0..3, 0..1);
+            }
+            queue.submit([enc.finish()]);
+            if h > strip {
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            }
+            y0 += rows;
+        }
         Vec::new()
     }
 
