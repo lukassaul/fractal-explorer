@@ -20,8 +20,6 @@ Sphere tracing with three switchable distance estimates, so you can compare them
 Also: fudge (step multiplier), surface ε in pixels, max steps, a *steps* heatmap color mode,
 cutaway plane (cut face shows the interior), render scale + reduced scale while moving.
 
-`cargo run --release --example headless -- out.ppm <alg> <dim> <de> <fudge> <mode> [b_j]` renders
-one frame without a window (used for testing).
 
     cargo run --release
 
@@ -47,3 +45,25 @@ Panels: **Presets** (Mandelbrot reset, c-/z₀-planes, axis-aligned slices), **O
 The side panel also has Reset, ± zoom buttons and a zoom slider; the zoom level is shown bottom-right.
 
 Tests: `cargo test --release` (frame orthonormality + WGSL validation via naga).
+
+## Automated flythrough videos
+
+`flythrough` renders a zooming flyby of a hyperbulb slice without a window and pipes it to ffmpeg
+(`sudo apt install ffmpeg`):
+
+    cargo run --release --bin flythrough -- --seconds 30 --decades 3 --out fly.mp4
+    cargo run --release --bin flythrough -- --help        # all options
+
+To start from a view you like: in the app (Hyperbulb, 3D) press **Camera → Save view for flythrough**,
+then add `--view view.txt`. The flythrough looks at the center of the screen to start.
+
+How it works:
+- **Pivoted motion** – the slice origin is kept on the focus point, so 4D slice rotations (`--tilt`) and camera
+  drift (`--drift`) pivot about what you are looking at. Apparent motion is then the same at every zoom depth.
+- **Detail seeking** – every few frames a cone of probe rays scores surface hits by roughness (spread of normals),
+  openness and viewing angle; the gaze eases toward the best one (`--steer`).
+- **Clearance** – the camera dollies in on a log-uniform schedule but holds whenever another wall comes closer than
+  `--clearance` × view distance, then turns toward open space.
+- Iterations grow with depth (`--iters`, `--iters-per-decade`). Zoom is limited to ~4–5 decades by f32 precision.
+
+Tips: `--ss 2` for supersampled final renders; `--seed N` for a different flight; lower `--tilt` for calmer slices.

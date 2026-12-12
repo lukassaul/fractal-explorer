@@ -278,12 +278,13 @@ fn fd_normal(x: vec3f, h: f32) -> vec3f {
 
 // soft shadow toward the light (penumbra from the closest DE approach)
 fn soft_shadow(ro: vec3f, rd: vec3f, tmin: f32, tmax: f32) -> f32 {
+    // step limits scale with tmax so shadows behave the same at every zoom depth
     var res = 1.0;
     var t = tmin;
     for (var i = 0; i < 48; i++) {
         let h = de_at(ro + rd * t);
         res = min(res, 10.0 * h / t);
-        t += clamp(h, 0.002, 0.2);
+        t += clamp(h, 0.001 * tmax, 0.1 * tmax);
         if (res < 0.005 || t > tmax) { break; }
     }
     return clamp(res, 0.0, 1.0);
@@ -438,7 +439,8 @@ fn render3d(s: f32, t: f32) -> vec3f {
     let ndv = max(dot(n, -rd), 0.0);
     let spec = pow(max(dot(reflect(-L, n), -rd), 0.0), 40.0);
     let fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
-    let size = max(u.bound.w, 0.1);
+    // shading length scale: the object size when far away, the view distance when zoomed in
+    let size = min(max(u.bound.w, 0.1), lo);
 
     var sh = 1.0;
     if (u.fx.z > 0.5 && diff > 0.0) {

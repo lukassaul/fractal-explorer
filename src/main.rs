@@ -9,9 +9,8 @@
 use eframe::egui;
 
 mod gpu;
-mod slice;
 use gpu::{FractalCallback, Uniforms};
-use slice::Frame4;
+use hyperjulia::slice::Frame4;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Algebra {
@@ -123,6 +122,7 @@ struct App {
     interactive_scale: f32,
     interacting: bool,
     // animation
+    status: String,
     spin: bool,
     spin_speeds: [f32; 6],
     turntable: f32,
@@ -178,6 +178,7 @@ impl App {
             render_scale: 1.0,
             interactive_scale: 0.5,
             interacting: false,
+            status: String::new(),
             spin: false,
             spin_speeds: [0.0, 0.2, 0.0, 0.0, 0.0, 0.0],
             turntable: 0.0,
@@ -266,6 +267,31 @@ impl App {
             self.cam.target = [-0.6, 0.0, 0.0];
             self.cam.dist = 4.5;
         }
+    }
+
+    /// Write the current 3D view to view.txt for `flythrough --view view.txt`.
+    fn save_view(&mut self) {
+        let f = self.fr();
+        let (pos, _, _, _) = self.cam.basis();
+        let j = |v: &[f64]| v.iter().map(|x| format!("{x:.17e}")).collect::<Vec<_>>().join(" ");
+        let cols: Vec<f64> = (0..4).flat_map(|k| f.col(k)).collect();
+        let txt = format!(
+            "algebra {}\npower {}\nmandel {}\nc {}\norigin {}\nframe {}\ncampos {}\ncamtarget {}\n",
+            self.algebra.id(),
+            self.power,
+            self.bulb_mandel as u32,
+            j(&self.cparam.map(|x| x as f64)),
+            j(&self.origin),
+            j(&cols),
+            j(&pos),
+            j(&self.cam.target),
+        );
+        self.status = match std::fs::write("view.txt", txt) {
+            Ok(()) => format!(
+                "saved view.txt — run:\ncargo run --release --bin flythrough -- --view view.txt"
+            ),
+            Err(e) => format!("could not save view.txt: {e}"),
+        };
     }
 
     /// Classic power-8 Mandelbulb: the w = 0 slice of the hyperbulb.
@@ -770,6 +796,18 @@ impl App {
                     }
                 });
                 ui.add(egui::Slider::new(&mut self.cam.fov_deg, 10.0..=100.0).text("field of view°"));
+                ui.add_enabled_ui(self.algebra == Algebra::Bulb, |ui| {
+                    if ui
+                        .button("💾 Save view for flythrough")
+                        .on_hover_text("writes view.txt; the flythrough starts here, looking at the center of the screen")
+                        .clicked()
+                    {
+                        self.save_view();
+                    }
+                });
+                if !self.status.is_empty() {
+                    ui.small(&self.status);
+                }
             });
         }
 

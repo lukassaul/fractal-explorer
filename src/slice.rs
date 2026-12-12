@@ -20,6 +20,12 @@ impl Frame4 {
         Self { cols }
     }
 
+    pub fn from_cols(cols: [[f64; 4]; 4]) -> Self {
+        let mut f = Self { cols };
+        f.reorthonormalize();
+        f
+    }
+
     pub fn col(&self, j: usize) -> [f64; 4] {
         self.cols[j]
     }
