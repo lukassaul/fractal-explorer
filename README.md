@@ -4,6 +4,10 @@ Interactive 2D and 3D slices through 4D Julia-type sets: the C^2 (z0,c) family,
 quaternions (q^2 + bq + c) and tessarines (w^2 + bw + c). A nonzero b breaks the rotational
 symmetry that makes classic quaternion Julia sets surfaces of revolution.
 
+Plus the **hyperbulb**: a 4D Mandelbulb whose power map multiplies all three hyperspherical angles.
+Its w = 0 slice is exactly the power-n Mandelbulb; tilting the slice into w shows new 4D structure.
+Shading: orbit-trap colouring, soft shadows, ambient occlusion, Fresnel sky reflection.
+
 ## 3D renderer
 
 Sphere tracing with three switchable distance estimates, so you can compare them:

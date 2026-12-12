@@ -24,6 +24,7 @@ pub struct Uniforms {
     pub cam_up: [f32; 4],    // xyz, level lambda
     pub bound: [f32; 4],     // sphere center (slice coords), radius
     pub misc2: [f32; 4],     // clip on, clip axis, clip offset, -
+    pub fx: [f32; 4],        // bulb power, bulb mandel mode, soft shadows, ambient occlusion
 }
 
 struct Target {

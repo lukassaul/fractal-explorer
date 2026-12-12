@@ -11,6 +11,7 @@ fn main() {
     let fudge: f32 = a.get(5).map(|s| s.parse().unwrap()).unwrap_or(1.0);
     let mode: f32 = a.get(6).map(|s| s.parse().unwrap()).unwrap_or(2.0);
     let bq: f32 = a.get(7).map(|s| s.parse().unwrap()).unwrap_or(0.0);
+    let tilt: f32 = a.get(8).map(|s| s.parse().unwrap()).unwrap_or(0.0);
     let (w, h) = (512u32, 340u32);
 
     let inst = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::all(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
@@ -19,7 +20,7 @@ fn main() {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
 
     // camera (yaw .6, pitch .35, dist 4.5, target 0)
-    let (yaw, pitch, dist) = (0.6f32, 0.35f32, 4.0f32);
+    let (yaw, pitch, dist) = (0.6f32, 0.5f32, if alg == 3.0 { 3.0f32 } else { 4.0 });
     let off = [pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos()];
     let pos = off.map(|x| x * dist);
     let fwd = off.map(|x| -x);
@@ -27,12 +28,14 @@ fn main() {
     let nz = |a: [f32; 3]| { let n = (a[0]*a[0]+a[1]*a[1]+a[2]*a[2]).sqrt(); a.map(|x| x / n) };
     let right = nz(cr(fwd, [0.0, 1.0, 0.0]));
     let up = cr(right, fwd);
-    let (cparam, origin, a1, a2, a3, maxit, radius) = if alg == 0.0 {
+    let (cparam, origin, a1, a2, a3, maxit, radius) = if alg == 3.0 {
+        ([0.0; 4], [0.0; 4], [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, tilt.cos(), tilt.sin()], 12.0, 2.0)
+    } else if alg == 0.0 {
         ([0.0; 4], [0.0; 4], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0], 60.0, 2.9)
     } else {
         ([-0.2, 0.8, 0.0, 0.0], [0.0; 4], [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], 24.0, 2.2)
     };
-    let u: [[f32; 4]; 15] = [
+    let u: [[f32; 4]; 16] = [
         origin, a1, a2, a3, cparam, [0.0, 0.0, bq, 0.0],
         [w as f32 / h as f32, 1.5, maxit, alg],
         [0.0, 0.03, mode, 1.0],
@@ -43,6 +46,7 @@ fn main() {
         [up[0], up[1], up[2], 0.0],
         [0.0, 0.0, 0.0, radius],
         [0.0, 2.0, 0.0, 0.0],
+        [8.0, 1.0, 1.0, 1.0],
     ];
     use wgpu::util::DeviceExt;
     let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&u), usage: wgpu::BufferUsages::UNIFORM });

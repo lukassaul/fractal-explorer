@@ -18,6 +18,7 @@ enum Algebra {
     C2,
     Quaternion,
     Tessarine,
+    Bulb,
 }
 
 impl Algebra {
@@ -26,6 +27,7 @@ impl Algebra {
             Algebra::C2 => 0.0,
             Algebra::Quaternion => 1.0,
             Algebra::Tessarine => 2.0,
+            Algebra::Bulb => 3.0,
         }
     }
     fn axis_names(self) -> [&'static str; 4] {
@@ -33,6 +35,7 @@ impl Algebra {
             Algebra::C2 => ["Re z0", "Im z0", "Re c", "Im c"],
             Algebra::Quaternion => ["1", "i", "j", "k"],
             Algebra::Tessarine => ["1", "i", "j", "ij"],
+            Algebra::Bulb => ["x", "y", "z", "w"],
         }
     }
 }
@@ -108,6 +111,10 @@ struct App {
     eps_factor: f32,
     max_steps: u32,
     level: f32,
+    power: f32,
+    bulb_mandel: bool,
+    shadows: bool,
+    ao: bool,
     clip_on: bool,
     clip_axis: u32,
     clip_offset: f32,
@@ -161,6 +168,10 @@ impl App {
             eps_factor: 1.0,
             max_steps: 200,
             level: 0.0,
+            power: 8.0,
+            bulb_mandel: true,
+            shadows: true,
+            ao: true,
             clip_on: false,
             clip_axis: 2,
             clip_offset: 0.0,
@@ -257,6 +268,22 @@ impl App {
         }
     }
 
+    /// Classic power-8 Mandelbulb: the w = 0 slice of the hyperbulb.
+    fn preset_mandelbulb(&mut self) {
+        self.algebra = Algebra::Bulb;
+        self.power = 8.0;
+        self.bulb_mandel = true;
+        self.dim = Dim::D3;
+        self.mode = 4;
+        self.default_iters();
+        self.spin = false;
+        self.set_base(Frame4::identity());
+        self.origin = [0.0; 4];
+        self.cam = Camera::default_view();
+        self.cam.pitch = 0.5;
+        self.cam.dist = 3.2;
+    }
+
     // ---------- presets ----------
     fn preset_mandelbrot(&mut self) {
         // c-plane at z0 = 0 (in 3D: depth axis = Re z0)
@@ -291,8 +318,9 @@ impl App {
     /// Sensible iteration default: 3D needs far fewer iterations than 2D.
     fn default_iters(&mut self) {
         self.max_iter = match (self.dim, self.algebra) {
-            (Dim::D2, _) => 200,
+            (Dim::D2, Algebra::C2 | Algebra::Quaternion | Algebra::Tessarine) => 200,
             (Dim::D3, Algebra::C2) => 60,
+            (Dim::D2, Algebra::Bulb) | (Dim::D3, Algebra::Bulb) => 12,
             (Dim::D3, _) => 24,
         };
     }
@@ -333,6 +361,13 @@ impl App {
                 let (c1, c2) = idem(self.cparam);
                 let (r1, r2) = (rad(b1, c1), rad(b2, c2));
                 ((r1 * r1 + r2 * r2) / 2.0).sqrt()
+            }
+            Algebra::Bulb => {
+                if self.bulb_mandel {
+                    2.0
+                } else {
+                    rad(0.0, norm4(self.cparam))
+                }
             }
         };
         r * 1.02
@@ -498,7 +533,7 @@ impl App {
             a2: f4(a[1]),
             a3: f4(a[2]),
             cparam: self.cparam,
-            bparam: if self.algebra == Algebra::C2 { [0.0; 4] } else { self.bparam },
+            bparam: if matches!(self.algebra, Algebra::C2 | Algebra::Bulb) { [0.0; 4] } else { self.bparam },
             view: [rect.width() / rect.height(), self.scale as f32, self.max_iter as f32, self.algebra.id()],
             color: [self.shift, self.density, self.mode as f32, self.edge],
             misc: [
@@ -513,6 +548,7 @@ impl App {
             cam_up: f3w(up, self.level),
             bound,
             misc2: [self.clip_on as u32 as f32, self.clip_axis as f32, self.clip_offset, 0.0],
+            fx: [self.power, self.bulb_mandel as u32 as f32, self.shadows as u32 as f32, self.ao as u32 as f32],
         }
     }
 
@@ -614,7 +650,11 @@ impl App {
         ui.radio_value(&mut self.algebra, Algebra::C2, "C² family  (z₀, c)");
         ui.radio_value(&mut self.algebra, Algebra::Quaternion, "Quaternion  q² + bq + c");
         ui.radio_value(&mut self.algebra, Algebra::Tessarine, "Tessarine  w² + bw + c");
+        ui.radio_value(&mut self.algebra, Algebra::Bulb, "Hyperbulb  (4D Mandelbulb, power n)");
         if self.algebra != before {
+            if self.algebra == Algebra::Bulb {
+                self.mode = 4;
+            }
             self.default_iters();
             self.reset_view();
         }
@@ -624,6 +664,18 @@ impl App {
             if self.dim == Dim::D2 {
                 ui.small("Right-click swaps to the orthogonal plane through the clicked point.");
             }
+        } else if self.algebra == Algebra::Bulb {
+            ui.add(egui::Slider::new(&mut self.power, 2.0..=16.0).text("power n"));
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut self.bulb_mandel, true, "Mandelbrot-type (c = p)");
+                ui.radio_value(&mut self.bulb_mandel, false, "Julia-type");
+            });
+            if !self.bulb_mandel {
+                for k in 0..4 {
+                    ui.add(egui::Slider::new(&mut self.cparam[k], -1.5..=1.5).text(format!("c {}", names[k])));
+                }
+            }
+            ui.small("w = 0 slice is the classic Mandelbulb; tilt into w to leave it.");
         } else {
             ui.label("c");
             for k in 0..4 {
@@ -640,9 +692,14 @@ impl App {
 
         ui.separator();
         egui::CollapsingHeader::new("Presets").default_open(true).show(ui, |ui| {
-            if ui.button("Mandelbrot (reset everything)").clicked() {
-                self.preset_mandelbrot_full();
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Mandelbrot (reset everything)").clicked() {
+                    self.preset_mandelbrot_full();
+                }
+                if ui.button("Mandelbulb").on_hover_text("power-8 Mandelbulb in 3D").clicked() {
+                    self.preset_mandelbulb();
+                }
+            });
             if self.algebra == Algebra::C2 {
                 ui.horizontal(|ui| {
                     if ui.button("c-plane").on_hover_text("Mandelbrot plane through the current z₀").clicked() {
@@ -758,6 +815,13 @@ impl App {
                         .smallest_positive(1e-6)
                         .text("level set λ (G = λ)"),
                 );
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.shadows, "soft shadows");
+                    ui.checkbox(&mut self.ao, "ambient occlusion");
+                });
+                if self.algebra == Algebra::Bulb {
+                    ui.small("Hyperbulb always uses the classic DE (not an algebra).");
+                }
                 ui.small("Tip: color mode “steps” shows where rays struggle.");
                 ui.separator();
                 ui.checkbox(&mut self.clip_on, "Cutaway");
@@ -797,6 +861,7 @@ impl App {
                 ui.selectable_value(&mut self.mode, 0, "smooth");
                 ui.selectable_value(&mut self.mode, 1, "DE / plain");
                 ui.selectable_value(&mut self.mode, 2, "both");
+                ui.selectable_value(&mut self.mode, 4, "orbit trap");
                 if self.dim == Dim::D3 {
                     ui.selectable_value(&mut self.mode, 3, "steps");
                 }
