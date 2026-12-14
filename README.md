@@ -86,3 +86,9 @@ Calm, deep tessabulb flight on an intermediate slice, no breathing, slowly cycli
 `--no-breathe` turns breathing off, `--still` also freezes the 4D slice tilt, `--exposure` sets brightness,
 `--fudge` lowers the ray step for fewer artifacts.
 Tips: `--ss 2` for supersampled final renders; `--seed N` for a different flight.
+
+## Website
+
+`docs/` is a GitHub Pages site (Settings → Pages → Deploy from branch → `main` / `/docs`).
+Add clips with `docs/make_web_clip.sh render.mp4 name [width] [crf]`, which writes a small web encode and a poster
+to `docs/media/`. Keep clips to a few MB each: Pages sites are limited to 1 GB in total.

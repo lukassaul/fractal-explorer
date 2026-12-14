@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hyperjulia — slices through 4D fractals</title>
+<meta name="description" content="An interactive explorer and automated flythrough renderer for 2D and 3D slices of 4D Julia sets, Mandelbrot sets, quaternions, tessarines and 4D Mandelbulbs.">
+<meta property="og:title" content="hyperjulia — slices through 4D fractals">
+<meta property="og:description" content="Interactive 2D/3D slices of 4D Julia-type sets, plus automated deep-zoom flythroughs.">
+<meta property="og:image" content="media/hero.jpg">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>
+  :root {
+    --bg: #0b0c12;
+    --panel: #131522;
+    --line: #23263a;
+    --text: #e6e7ef;
+    --dim: #9a9db3;
+    --accent: #f5a524;
+    --accent2: #6aa8ff;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.65 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  a { color: var(--accent2); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.86em; }
+  code { background: #1b1e2e; padding: 0.1em 0.4em; border-radius: 6px; }
+  pre {
+    background: #10121c; border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px; overflow-x: auto; line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; }
+
+  /* hero */
+  .hero { position: relative; height: min(92vh, 860px); overflow: hidden; display: flex; align-items: flex-end; }
+  .hero video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .hero::after {
+    content: ""; position: absolute; inset: 0;
+    background:
+      linear-gradient(90deg, rgba(11,12,18,0.75) 0%, rgba(11,12,18,0.35) 45%, rgba(11,12,18,0) 70%),
+      linear-gradient(180deg, rgba(11,12,18,0) 35%, rgba(11,12,18,0.85) 80%, var(--bg) 100%);
+  }
+  .hero-text { position: relative; z-index: 1; padding: 0 6vw 7vh; max-width: 900px; }
+  .hero h1 { font-size: clamp(2.6rem, 7vw, 5rem); line-height: 1; margin: 0 0 0.3em; letter-spacing: -0.02em; }
+  .hero h1 span { color: var(--accent); }
+  .hero p { font-size: clamp(1.05rem, 2vw, 1.3rem); color: #cfd1df; margin: 0 0 1.4em; max-width: 40em; }
+  .btns { display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 0.7em 1.2em; border-radius: 999px; font-weight: 600;
+    background: var(--accent); color: #1a1205;
+  }
+  .btn.ghost { background: rgba(255,255,255,0.08); color: var(--text); border: 1px solid rgba(255,255,255,0.2); }
+  .btn:hover { text-decoration: none; filter: brightness(1.08); }
+
+  nav.top {
+    position: sticky; top: 0; z-index: 5; display: flex; gap: 22px; justify-content: center; flex-wrap: wrap;
+    padding: 12px 20px; background: rgba(11,12,18,0.85); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line);
+    font-size: 0.92rem;
+  }
+  nav.top a { color: var(--dim); }
+  nav.top a:hover { color: var(--text); text-decoration: none; }
+
+  main { max-width: 1100px; margin: 0 auto; padding: 0 24px 80px; }
+  section { padding-top: 72px; }
+  h2 { font-size: 2rem; margin: 0 0 0.4em; letter-spacing: -0.01em; }
+  h3 { margin: 1.4em 0 0.3em; }
+  .lead { color: var(--dim); font-size: 1.1rem; max-width: 46em; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 24px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
+  .card h3 { margin: 0 0 0.3em; font-size: 1.05rem; }
+  .card p { margin: 0; color: var(--dim); font-size: 0.95rem; }
+
+  .gallery { display: grid; gap: 28px; margin-top: 24px; }
+  .clip { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .clip video, .clip img { display: block; width: 100%; height: auto; background: #000; }
+  .clip .cap { padding: 16px 20px 18px; }
+  .clip .cap h3 { margin: 0 0 0.25em; font-size: 1.1rem; }
+  .clip .cap p { margin: 0 0 0.6em; color: var(--dim); font-size: 0.95rem; }
+  .clip pre { margin: 0; font-size: 0.8rem; }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; }
+
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.95rem; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; }
+
+  .math-box { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 22px 14px; margin: 18px 0; }
+  footer { text-align: center; color: var(--dim); font-size: 0.9rem; padding: 40px 20px 60px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <video autoplay muted loop playsinline poster="media/hero.jpg">
+    <source src="media/hero.mp4" type="video/mp4">
+  </video>
+  <div class="hero-text">
+    <h1>hyper<span>julia</span></h1>
+    <p>An explorer for 2D and 3D slices through four-dimensional fractals: Julia and Mandelbrot sets of
+      complex pairs, quaternions and tessarines, and 4D Mandelbulbs. It can also film its own deep-zoom flythroughs.</p>
+    <div class="btns">
+      <a class="btn" href="https://github.com/lukassaul/fractal-explorer">Source on GitHub</a>
+      <a class="btn ghost" href="#gallery">Watch flythroughs</a>
+      <a class="btn ghost" href="#run">Run it</a>
+    </div>
+  </div>
+</header>
+
+<nav class="top">
+  <a href="#idea">The idea</a>
+  <a href="#gallery">Gallery</a>
+  <a href="#math">Number systems</a>
+  <a href="#bulbs">Bulbs</a>
+  <a href="#render">Rendering</a>
+  <a href="#run">Run it</a>
+</nav>
+
+<main>
+
+<section id="idea">
+  <h2>Every view is a slice</h2>
+  <p class="lead">Each object here is a subset of \(\mathbb{R}^4\). A view is an affine slice through it. A 2D picture
+    is a plane, and a 3D render is a 3-dimensional cut. You can tilt the slice into the hidden dimensions, swap it for the
+    orthogonal plane, or let it rotate, and watch familiar fractals turn into one another.</p>
+  $$p(u) = o + A\,u, \qquad u \in \mathbb{R}^k,\; A \in \mathbb{R}^{4\times k},\; k \in \{2, 3\}$$
+  <div class="cards">
+    <div class="card"><h3>2D slices</h3><p>Escape time plus distance-estimate edges, drawn on the GPU through any plane in \(\mathbb{R}^4\).
+      Right-click to jump between the Mandelbrot and Julia planes through that point.</p></div>
+    <div class="card"><h3>3D slices</h3><p>Sphere-traced surfaces with three switchable distance estimates, orbit-trap colour,
+      soft shadows, ambient occlusion, cutaways and level sets.</p></div>
+    <div class="card"><h3>Orientation in 4D</h3><p>Six plane-angle sliders, auto-rotation in each plane, and "breathing":
+      the slice slides gently along the hidden axis.</p></div>
+    <div class="card"><h3>Automated flythroughs</h3><p>A headless renderer flies a paced, four-act film: establish,
+      approach, a surface glide, then a dive into tunnels. All motion is zoom-invariant.</p></div>
+  </div>
+</section>
+
+<section id="gallery">
+  <h2>Gallery</h2>
+  <p class="lead">Every clip below was made by the <code>flythrough</code> tool with no hand-animated camera.
+    The command under each one reproduces it. These are small web encodes, so render your own at full size.</p>
+
+  <div class="gallery">
+    <div class="clip">
+      <video controls muted loop playsinline preload="metadata" poster="media/tessa_deep.jpg">
+        <source src="media/tessa_deep.mp4" type="video/mp4">
+      </video>
+      <div class="cap">
+        <h3>Tessabulb, intermediate slice, deep dive</h3>
+        <p>The tessarine bulb with its slice tilted 0.6 rad into the hidden axis, held still. The camera establishes the
+          object, glides over its surface, then descends about 3.5 decades looking for tunnels.</p>
+<pre><code>cargo run --release --bin flythrough -- --tessa --slice 0,0,0.6 --still --color-cycle 0.01 \
+    --decades 3.5 --cavity 1.0 --phases 6,6,14,26 --out tessa_deep.mp4</code></pre>
+      </div>
+    </div>
+
+    <div class="two">
+      <div class="clip">
+        <video controls muted loop playsinline preload="metadata" poster="media/hyper.jpg">
+          <source src="media/hyper.mp4" type="video/mp4">
+        </video>
+        <div class="cap">
+          <h3>Hyperbulb flyby</h3>
+          <p>The 4D Mandelbulb on its \(w = 0\) slice, which is the classic power-8 Mandelbulb.</p>
+<pre><code>cargo run --release --bin flythrough -- --still \
+    --color-cycle 0.01 --decades 3.5 --phases 6,6,14,26 --seed 2</code></pre>
+        </div>
+      </div>
+      <div class="clip">
+        <video controls muted loop playsinline preload="metadata" poster="media/tessa2.jpg">
+          <source src="media/tessa2.mp4" type="video/mp4">
+        </video>
+        <div class="cap">
+          <h3>Tessabulb, slowly turning slice</h3>
+          <p>A different intermediate slice, with a very slow 4D tilt left on so the landscape slowly reshapes as you fly.</p>
+<pre><code>cargo run --release --bin flythrough -- --tessa --slice 0.5,0,0.3 \
+    --tilt 0.03 --color-cycle 0.015 --decades 3 --phases 6,6,10,20 --seed 5</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="two">
+      <div class="clip">
+        <img src="media/mandelbrot_app.jpg" alt="The interactive app showing the Mandelbrot set as the c-plane of the C² family" loading="lazy">
+        <div class="cap">
+          <h3>The interactive app</h3>
+          <p>The Mandelbrot set as the \(z_0 = 0\) plane of the \(\mathbb{C}^2\) family. Tilt into the hidden axes and it morphs through the Julia sets.</p>
+        </div>
+      </div>
+      <div class="clip">
+        <img src="media/hyperbulb_tilt.jpg" alt="Mandelbulb and a tilted hyperbulb slice side by side" loading="lazy">
+        <div class="cap">
+          <h3>Leaving the Mandelbulb</h3>
+          <p>Left: the \(w = 0\) slice (the Mandelbulb). Right: the same 4D object with the slice tilted 0.7 rad into \(w\).</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="clip">
+      <img src="media/algebras.jpg" alt="Grid of 3D renders: quaternion Julia sets with two distance estimates, step heatmaps, a symmetry-broken quaternion set, and a C² slice" loading="lazy">
+      <div class="cap">
+        <h3>Algebraic slices</h3>
+        <p>Quaternion Julia sets under the classic and gradient distance estimates, their step heatmaps, a symmetry-broken
+          \(q^2 + bq + c\), and a 3D slice of the \(\mathbb{C}^2\) family.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="math">
+  <h2>Number systems</h2>
+  <p class="lead">The same recipe, iterate \(z \mapsto z^2 + c\) and keep what stays bounded, gives very different
+    objects depending on what multiplication means.</p>
+  <table>
+    <tr><th>System</th><th>Map</th><th>What you see</th></tr>
+    <tr><td>\(\mathbb{C}^2\) family</td><td>\((z_0, c) \in \mathbb{C}^2,\; z \mapsto z^2 + c\)</td>
+      <td>Every Julia set (fixed \(c\)) and the Mandelbrot set (\(z_0 = 0\)) are slices of one 4D object. It has only
+        discrete symmetry, so its 3D slices are genuinely four-dimensional.</td></tr>
+    <tr><td>Quaternions \(\mathbb{H}\)</td><td>\(q \mapsto q^2 + bq + c\)</td>
+      <td>With \(b = 0\) the set is swept around a circle (squaring commutes with rotations), so 3D cuts look like
+        surfaces of revolution. A \(b\) pointing in a different direction from \(\operatorname{Im} c\) breaks that symmetry.</td></tr>
+    <tr><td>Tessarines (bicomplex)</td><td>\(w \mapsto w^2 + bw + c\)</td>
+      <td>Commutative, but with zero divisors: in idempotent coordinates the algebra splits as \(\mathbb{C}\oplus\mathbb{C}\),
+        so filled Julia sets are products \(K_{c_1}\times K_{c_2}\). Tilted slices look crystalline.</td></tr>
+  </table>
+  <div class="math-box">
+    <p>No theorem is broken by these 4D systems. Past dimension 2 something must give: quaternions give up commutativity,
+      octonions give up associativity, and tessarines give up division:</p>
+    $$e_1 e_2 = \tfrac14(1+ij)(1-ij) = 0, \qquad e_{1,2} = \tfrac12(1 \pm ij).$$
+    <p>That is also why there is no "3D Mandelbrot set" of any algebra. Every 3D view here is a slice of a 4D (or larger) object.</p>
+  </div>
+</section>
+
+<section id="bulbs">
+  <h2>Bulbs: Mandelbrot-type, not Mandelbrot sets</h2>
+  <p class="lead">Mandelbulbs use the same escape-time recipe, but their "power" is a geometric rule rather than
+    multiplication. Every angle gets multiplied by \(n\), so the map folds space in every direction at once.</p>
+  <div class="two">
+    <div>
+      <h3>Hyperbulb (4D Mandelbulb)</h3>
+      <p>Hyperspherical coordinates: polar angle \(\theta\), azimuth \(\phi\), and a latitude \(\psi\) toward the 4th axis.</p>
+      $$z^{[n]} = r^n\big(\cos n\psi\,\sin n\theta\cos n\phi,\; \cos n\psi\,\sin n\theta\sin n\phi,\; \cos n\psi\cos n\theta,\; \sin n\psi\big)$$
+      <p>Because \(\psi\) is a latitude, the \(w = 0\) slice is exactly the White–Nylander Mandelbulb. Tilt the slice to leave it.</p>
+    </div>
+    <div>
+      <h3>Tessabulb (tessarine bulb)</h3>
+      <p>Hopf coordinates on the two idempotent factors:</p>
+      $$w = r\big(\cos\chi\, e^{i\alpha},\; \sin\chi\, e^{i\beta}\big) \;\mapsto\; r^n\big(\cos n\chi\, e^{in\alpha},\; \sin n\chi\, e^{in\beta}\big)$$
+      <p>The plain tessarine power multiplies only \(\alpha\) and \(\beta\), which gives a product set. Multiplying the mixing
+        angle \(\chi\) as well couples the two halves and produces a new knotted, coral-like object.</p>
+    </div>
+  </div>
+  <p>The cost: none of the complex-dynamics theory applies, and the distance estimate is a heuristic. One example: with the
+    standard formula, the power-2 Mandelbulb's equatorial plane collapses onto the axis, so it does not contain the
+    Mandelbrot set.</p>
+</section>
+
+<section id="render">
+  <h2>Rendering</h2>
+  <h3>Distance estimates you can compare</h3>
+  <p>Every orbit carries its full Jacobian along the slice axes, using the exact product rule in each algebra (including
+    \(d(q^2) = q\,dq + dq\,q\) for quaternions). The 3D renderer offers three estimates and a "fudge" slider so you can see
+    where each one overshoots:</p>
+  $$d_{\text{classic}} = \frac{|z|\log|z|}{2\,|z'|}, \qquad
+    d_{\text{gradient}} = \frac{G}{2\,|\nabla G|},\quad G = \lim_{n\to\infty} 2^{-n}\log|z_n|,\quad \nabla G \propto \frac{J^{\mathsf T} z}{|z|^2}$$
+  <p>The gradient form holds for any slice orientation and any non-conformal algebra. It also supports level sets
+    \(G = \lambda\): smooth surfaces that sharpen into the fractal as \(\lambda \to 0\).</p>
+
+  <h3>Flythroughs that stay calm at any depth</h3>
+  <div class="cards">
+    <div class="card"><h3>Pivot on the focus</h3><p>Slice rotations and camera drift turn about the point you're looking at,
+      so nearby structure moves by about \(D\,d\theta\). That looks the same at every zoom level.</p></div>
+    <div class="card"><h3>Terrain-following glide</h3><p>Hold an altitude above the nearest wall, fly along the tangent
+      at a speed proportional to altitude, and bank toward detail found by cones of probe rays.</p></div>
+    <div class="card"><h3>Dive into tunnels</h3><p>Altitude decays log-uniformly. Since altitude is the distance to the
+      nearest wall, the camera centres itself inside tubes as it descends.</p></div>
+    <div class="card"><h3>Watchdog-safe</h3><p>Frames render in short GPU strips, so heavy deep frames don't trip the
+      driver timeout on integrated GPUs.</p></div>
+  </div>
+  <p style="color:var(--dim)">Limit: shaders run in 32-bit floats, so dives stay clean to about 4 decades below the glide altitude.
+    Higher-precision math is next on the roadmap.</p>
+</section>
+
+<section id="run">
+  <h2>Run it</h2>
+  <p>You need Rust 1.95 or newer (install with <a href="https://rustup.rs">rustup</a>) and a GPU with Vulkan, Metal or DX12.
+    Flythroughs also need <code>ffmpeg</code>.</p>
+<pre><code>git clone https://github.com/lukassaul/fractal-explorer
+cd fractal-explorer
+cargo run --release                                   # interactive explorer
+cargo run --release --bin flythrough -- --help        # flythrough options
+cargo run --release --bin flythrough -- --out fly.mp4 # 90 s film, 720p</code></pre>
+  <p>To start a film from a view you like: in the app, pick a bulb in 3D, press <b>Camera → Save view for flythrough</b>,
+    then add <code>--view view.txt</code>.</p>
+  <h3>Keyboard</h3>
+  <table>
+    <tr><th>Key</th><th>2D</th><th>3D</th></tr>
+    <tr><td>drag / arrows</td><td>pan</td><td>orbit</td></tr>
+    <tr><td>scroll, + / −</td><td>zoom</td><td>dolly</td></tr>
+    <tr><td>shift-drag, ctrl-drag</td><td colspan="2">tilt into the hidden axes</td></tr>
+    <tr><td>X</td><td>orthogonal plane</td><td>swap depth and hidden axis</td></tr>
+    <tr><td>C / F</td><td></td><td>center / frame the object</td></tr>
+    <tr><td>Space, R</td><td colspan="2">auto-rotate, reset</td></tr>
+  </table>
+</section>
+
+</main>
+
+<footer>
+  hyperjulia · Rust, wgpu and egui · <a href="https://github.com/lukassaul/fractal-explorer">github.com/lukassaul/fractal-explorer</a>
+</footer>
+
+</body>
+</html>

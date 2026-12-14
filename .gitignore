@@ -1,3 +1,4 @@
 target/
 *.mp4
+!docs/media/*.mp4
 view.txt
