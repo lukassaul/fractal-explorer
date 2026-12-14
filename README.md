@@ -72,6 +72,15 @@ Phases (`--phases 15,15,20,40` seconds, blended into each other):
 All motion is scale-invariant: slice tilts (`--tilt`) and camera drift pivot about the focus point, breathing
 (`--breathe` × view distance) and glide speed are proportional to the current altitude.
 
+**Tips tour** (`--tour tips`, six phases `--phases 6,8,14,10,14,10`): establish, find the outermost tip and
+approach it, circle it while spiralling in (`--circle`), seek the highest-contrast branching structure nearby, dive
+into holes, then skim the surface:
+
+    cargo run --release --bin flythrough -- --tour tips --tessa --slice 0,0,0.6 --still \
+        --color-cycle 0.01 --decades 2.5 --cavity 1.0 --out tips.mp4
+
+The tessabulb reaches the f32 precision floor around 1e-4, so keep its dives to ~2.5 decades.
+
 To start from a view you like: in the app (hyperbulb or tessabulb, 3D) press **Camera → Save view for
 flythrough**, then add `--view view.txt` (starts at the surface flight: phases default to 0,0,10,40).
 

@@ -28,8 +28,14 @@ options (defaults in brackets):
   --out FILE          output video [flythrough.mp4]
   --size WxH          frame size [1280x720]
   --fps N             frames per second [30]
-  --phases A,B,C,D    seconds for: establish (whole object, orbit + breathing), approach,
-                      surface flight, dive  [15,15,20,40]; with --view: [0,0,10,40]
+  --tour NAME         flight script: classic | tips  [classic]
+                        classic: establish, approach, surface flight, dive
+                        tips:    establish, find the outermost tip and approach it, circle it while
+                                 spiralling in, seek the highest-contrast branching structure,
+                                 dive into holes, skim the surface
+  --phases A,B,...    seconds per phase. classic (4): [15,15,20,40], with --view [0,0,10,40]
+                      tips (6): [6,8,14,10,14,10]
+  --circle R          circling speed around the tip, rad/s (tips tour) [0.35]
   --decades Z         zoom depth during the dive, in powers of 10 [3]
   --orbit R           orbit speed in the establish/approach phases, rad/s [0.15]
   --speed R           forward glide speed, × altitude per second [0.8]
@@ -71,7 +77,9 @@ struct Args {
     w: u32,
     h: u32,
     fps: f64,
-    phases: Option<[f64; 4]>,
+    phases: Option<Vec<f64>>,
+    tour: String,
+    circle: f64,
     decades: f64,
     orbit: f64,
     strafe: f64,
@@ -113,6 +121,8 @@ fn parse_args() -> Args {
         h: 720,
         fps: 30.0,
         phases: None,
+        tour: "classic".into(),
+        circle: 0.35,
         decades: 3.0,
         orbit: 0.15,
         strafe: 0.8,
@@ -176,11 +186,9 @@ fn parse_args() -> Args {
                 a.h = h.parse().unwrap();
             }
             "--fps" => a.fps = num(&v),
-            "--phases" => {
-                let p: Vec<f64> = v.split(',').map(num).collect();
-                assert!(p.len() == 4, "--phases needs 4 numbers");
-                a.phases = Some([p[0], p[1], p[2], p[3]]);
-            }
+            "--phases" => a.phases = Some(v.split(',').map(num).collect()),
+            "--tour" => a.tour = v,
+            "--circle" => a.circle = num(&v),
             "--seconds" => panic!("--seconds was replaced by --phases A,B,C,D"),
             "--orbit" => a.orbit = num(&v),
             "--speed" => a.strafe = num(&v),
@@ -467,9 +475,29 @@ fn main() {
             }
         }
     }
-    let ph = a.phases.unwrap_or(if from_view { [0.0, 0.0, 10.0, 40.0] } else { [15.0, 15.0, 20.0, 40.0] });
-    let (t_ab, t_bc, t_cd) = (ph[0], ph[0] + ph[1], ph[0] + ph[1] + ph[2]);
-    let total = t_cd + ph[3];
+    let tips = match a.tour.as_str() {
+        "classic" => false,
+        "tips" => true,
+        other => panic!("unknown --tour {other} (classic | tips)"),
+    };
+    let default_ph: Vec<f64> = if tips {
+        vec![6.0, 8.0, 14.0, 10.0, 14.0, 10.0]
+    } else if from_view {
+        vec![0.0, 0.0, 10.0, 40.0]
+    } else {
+        vec![15.0, 15.0, 20.0, 40.0]
+    };
+    let ph = a.phases.clone().unwrap_or(default_ph);
+    assert_eq!(ph.len(), if tips { 6 } else { 4 }, "--phases needs {} numbers for this tour", if tips { 6 } else { 4 });
+    // boundaries: cumulative phase ends
+    let bnd: Vec<f64> = ph.iter().scan(0.0, |acc, x| { *acc += x; Some(*acc) }).collect();
+    let total = *bnd.last().unwrap();
+    // classic boundaries (for tips, the centre-orbit approach is never used)
+    let (t_ab, t_bc, t_cd) = if tips {
+        (f64::INFINITY, f64::INFINITY, f64::INFINITY)
+    } else {
+        (bnd[0], bnd[1], bnd[2])
+    };
 
     let l = unit3(mul3(v, -1.0));
     let mut pl = Planner {
@@ -501,7 +529,7 @@ fn main() {
     let s_near = 1.6 * a.altitude * r_obj; // end of the approach (surface distance straight ahead)
 
     // start: center mode (orbit about the object center) unless starting from a saved view
-    let mut surface_mode = from_view || t_bc <= 0.0;
+    let mut surface_mode = from_view || (!tips && t_bc <= 0.0);
     if !surface_mode {
         pl.v = mul3(unit3(v), s_far);
         pl.l = unit3(mul3(pl.v, -1.0));
@@ -522,6 +550,13 @@ fn main() {
     let mut alt_target = alt_near;
     let mut heading: V3 = [1.0, 0.0, 0.0];
     let mut n_smooth: V3 = [0.0, 1.0, 0.0];
+    // tips tour state
+    let mut tip_init = false;
+    let (mut tip_axis, mut tip_e1, mut tip_e2): (V3, V3, V3) = ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let (mut tip_phi, mut tip_eps, mut tip_d0) = (0.0f64, 0.5f64, 1.0f64);
+    let mut seek_alt0 = 0.0f64;
+    let mut skim_alt: Option<f64> = None;
+    let mut dive_alt0: Option<f64> = None;
     let mut s_alt = alt_near;
     let mut breathe_phase = 0.0f64;
 
@@ -530,14 +565,22 @@ fn main() {
     let (rw, rh) = (a.w * a.ss, a.h * a.ss);
     let renderer = Renderer::new(rw, rh);
     eprintln!("GPU: {}   render {}x{} -> {}x{}", renderer.adapter_name, rw, rh, a.w, a.h);
-    eprintln!(
-        "object radius {:.3}, phases: establish {}s, approach {}s, surface {}s, dive {}s ({} decades)",
-        r_obj, ph[0], ph[1], ph[2], ph[3], a.decades
-    );
+    if tips {
+        eprintln!(
+            "object radius {:.3}, tips tour: establish {}s, find tip {}s, circle {}s, seek {}s, dive {}s ({} decades), skim {}s",
+            r_obj, ph[0], ph[1], ph[2], ph[3], ph[4], a.decades, ph[5]
+        );
+    } else {
+        eprintln!(
+            "object radius {:.3}, phases: establish {}s, approach {}s, surface {}s, dive {}s ({} decades)",
+            r_obj, ph[0], ph[1], ph[2], ph[3], a.decades
+        );
+    }
 
     let nframes = (total * a.fps).round() as usize;
     let dt = 1.0 / a.fps;
-    let zr = a.decades * std::f64::consts::LN_10 / ph[3].max(1e-3);
+    let dive_len = if tips { ph[4] } else { ph[3] };
+    let zr = a.decades * std::f64::consts::LN_10 / dive_len.max(1e-3);
     let retarget_every = ((a.fps / 5.0).round() as usize).max(1);
 
     let mut ff = None;
@@ -564,7 +607,17 @@ fn main() {
         let w_orbit = 1.0 - smoothstep(t_bc - 3.0, t_bc + 1.0, t); // establish + approach
         let w_surf = smoothstep(t_bc - 1.0, t_bc + 3.0, t) * (1.0 - smoothstep(t_cd - 2.0, t_cd + 6.0, t));
         let w_dive = smoothstep(t_cd - 2.0, t_cd + 6.0, t);
-        let phase_name = if t < t_ab { "establish" } else if t < t_bc { "approach" } else if t < t_cd { "surface" } else { "dive" };
+        let phase_name = if tips {
+            ["establish", "find tip", "circle", "seek", "dive", "skim"][bnd.iter().position(|&b| t < b).unwrap_or(5)]
+        } else if t < t_ab {
+            "establish"
+        } else if t < t_bc {
+            "approach"
+        } else if t < t_cd {
+            "surface"
+        } else {
+            "dive"
+        };
 
         // 1. subtle 4D slice rotation about the current pivot (planes x-w, y-w, depth-w)
         for (k, &(i, j)) in [(0usize, 3usize), (1, 3), (2, 3)].iter().enumerate() {
@@ -587,7 +640,97 @@ fn main() {
         let right = unit3(cross3(pl.l, pl.up));
         let up = pl.up;
 
-        if !surface_mode {
+        if tips && !surface_mode && t >= bnd[0] {
+            // ---------- tips tour: find the outermost tip, approach it, circle while spiralling in ----------
+            if !tip_init {
+                tip_init = true;
+                // probe the surface from outside along many directions; take the outermost points
+                let c3 = pl.center3();
+                let cam_dir = unit3(sub3(pl.v, c3));
+                let mut cands: Vec<(f64, V3)> = Vec::new();
+                let nd = 600;
+                for k in 0..nd {
+                    let z = 1.0 - 2.0 * (k as f64 + 0.5) / nd as f64;
+                    let ang = k as f64 * 2.399963;
+                    let d = [(1.0 - z * z).sqrt() * ang.cos(), z, (1.0 - z * z).sqrt() * ang.sin()];
+                    let start = add3(c3, mul3(d, r4));
+                    if let Some(th) = pl.march(start, mul3(d, -1.0), r4, 1e-4) {
+                        cands.push((r4 - th, d));
+                    }
+                }
+                cands.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap());
+                // among the outermost 5%, take the one facing the camera most (smallest turn)
+                let top = (cands.len() / 20).max(1);
+                let (rho, d) = cands[..top]
+                    .iter()
+                    .copied()
+                    .max_by(|x, y| dot3(x.1, cam_dir).partial_cmp(&dot3(y.1, cam_dir)).unwrap())
+                    .unwrap();
+                let tip = add3(c3, mul3(d, rho));
+                eprintln!("tip at radius {:.3} (object radius {:.3})", rho, r_obj);
+                // re-pivot on the tip so slice rotations (if any) turn about it
+                pl.q = pl.to4(tip);
+                pl.v = sub3(pl.v, tip);
+                tip_axis = d;
+                let (e1, e2) = basis(d);
+                tip_e1 = e1;
+                tip_e2 = e2;
+                let rel = pl.v;
+                let dist = norm3(rel);
+                tip_d0 = dist;
+                tip_eps = (dot3(rel, d) / dist).clamp(-1.0, 1.0).asin();
+                tip_phi = dot3(rel, e2).atan2(dot3(rel, e1));
+            }
+            let (b1, b2, b3) = (bnd[0], bnd[1], bnd[2]);
+            // distance to the tip: approach to 0.35 r, then spiral in to 0.06 r while circling
+            let d_c0 = 0.35 * r_obj;
+            let d_c1 = 0.06 * r_obj;
+            let dd = if t < b2 {
+                let u = smoothstep(b1, b2, t);
+                (tip_d0.ln() + (d_c0.ln() - tip_d0.ln()) * u).exp()
+            } else {
+                let u = smoothstep(b2, b3, t);
+                (d_c0.ln() + (d_c1.ln() - d_c0.ln()) * u).exp()
+            };
+            // circle: angular speed ramps up over the approach
+            tip_phi += a.circle * smoothstep(b1, b2, t) * dt;
+            // elevation eases toward 35° above the tip's "horizon"; rise if a wall gets too close
+            let k_e = 1.0 - (-0.8 * dt).exp();
+            tip_eps += (35f64.to_radians() - tip_eps) * k_e;
+            let place = |phi: f64, eps: f64| -> V3 {
+                let h = add3(mul3(tip_e1, phi.cos()), mul3(tip_e2, phi.sin()));
+                add3(mul3(h, eps.cos() * dd), mul3(tip_axis, eps.sin() * dd))
+            };
+            let mut cam = place(tip_phi, tip_eps);
+            for _ in 0..10 {
+                if pl.de3(cam) >= 0.25 * dd {
+                    break;
+                }
+                tip_eps = (tip_eps + 0.05).min(1.4);
+                cam = place(tip_phi, tip_eps);
+            }
+            // look slightly below the tip point so the tip's body fills the view
+            let look_at = mul3(tip_axis, -0.3 * dd);
+            pl.v = cam;
+            let l_new = unit3(sub3(look_at, cam));
+            let kl = 1.0 - (-3.0 * dt).exp();
+            pl.l = unit3(add3(pl.l, mul3(sub3(l_new, pl.l), kl)));
+            pl.lt = pl.l;
+            pl.dstar = pl.l;
+            let up_t = unit3(sub3(tip_axis, mul3(pl.l, dot3(tip_axis, pl.l))));
+            let ku = 1.0 - (-1.5 * dt).exp();
+            pl.up = unit3(add3(pl.up, mul3(sub3(up_t, pl.up), ku)));
+            s = pl.march(pl.v, pl.l, 4.0 * dd, 1e-3).unwrap_or(dd);
+            s_alt = pl.de3(pl.v).max(1e-12);
+            if t >= b3 {
+                // hand over to the glide, focused on what we're looking at
+                if let Some(ns) = pl.repivot(s) {
+                    s = ns;
+                    surface_mode = true;
+                    seek_alt0 = s_alt;
+                }
+            }
+        } else if !surface_mode {
             // ---------- establish / approach: orbit the object center ----------
             pl.rotate_camera(up, a.orbit * dt);
             pl.rotate_camera(right, 0.3 * a.orbit * wob[3].at(t) * dt);
@@ -614,7 +757,11 @@ fn main() {
             // altitude = distance to the nearest wall (DE at the camera). Fly forward along the local
             // tangent, look forward-and-down, bank toward detail. Lowering the altitude in the dive
             // makes the camera descend, and inside a tube it centres itself between the walls.
-            let ramp = smoothstep(t_bc, t_bc + 4.0, t).max(if from_view { 1.0 } else { 0.0 });
+            let ramp = if tips {
+                1.0
+            } else {
+                smoothstep(t_bc, t_bc + 4.0, t).max(if from_view { 1.0 } else { 0.0 })
+            };
             let alt = pl.de3(pl.v).max(1e-12);
             if !glide_init {
                 glide_init = true;
@@ -623,19 +770,49 @@ fn main() {
                 n_smooth = n0;
                 heading = unit3(sub3(right, mul3(n0, dot3(right, n0))));
             }
-            if t >= t_cd && !dive_started {
-                dive_started = true;
-                s_dive0 = alt_target;
-            }
-            alt_target = if dive_started {
-                let tau = t - t_cd;
-                let eased = tau - 3.0 * (1.0 - (-tau / 3.0).exp());
-                s_dive0 * (-zr * eased.max(0.0)).exp()
+            // per-tour glide controls: altitude target, detail/dive weight, cavity preference, speed
+            let (w_d, cav_eff, speed_scale);
+            if tips {
+                let (b3, b4, b5) = (bnd[2], bnd[3], bnd[4]);
+                let w_seek = 1.0 - smoothstep(b4 - 1.0, b4 + 2.0, t);
+                let w_skim = smoothstep(b5 - 1.0, b5 + 3.0, t);
+                let w_div = (1.0 - w_seek) * (1.0 - w_skim);
+                if t < b4 {
+                    // seek: settle to half the hand-over altitude, slow, strongly drawn to rough detail
+                    let u = smoothstep(b3, b4, t);
+                    alt_target = (seek_alt0.ln() + (0.5f64).ln() * u).exp();
+                } else if t < b5 {
+                    let a0 = *dive_alt0.get_or_insert(alt_target);
+                    let tau = t - b4;
+                    let eased = tau - 3.0 * (1.0 - (-tau / 3.0).exp());
+                    alt_target = a0 * (-zr * eased.max(0.0)).exp();
+                } else {
+                    // skim: climb gently to 4x the dive's end altitude (off the f32 floor) and hold
+                    let a_end = *skim_alt.get_or_insert(alt_target);
+                    let u = smoothstep(b5, b5 + 4.0, t);
+                    alt_target = a_end * (4f64.ln() * u).exp();
+                }
+                w_d = 0.85 * w_seek + 1.0 * w_div + 0.35 * w_skim;
+                cav_eff = 0.25 * w_seek + a.cavity * w_div + 0.1 * w_skim;
+                speed_scale = smoothstep(b3, b3 + 3.0, t) * (0.4 * w_seek + 0.7 * w_div + 1.3 * w_skim);
             } else {
-                // ease from wherever the approach left us to the cruising altitude
-                let u = smoothstep(t_bc, t_bc + 5.0, t).max(if from_view { 1.0 } else { 0.0 });
-                (glide_alt0.ln() + (alt_near.ln() - glide_alt0.ln()) * u).exp()
-            };
+                if t >= t_cd && !dive_started {
+                    dive_started = true;
+                    s_dive0 = alt_target;
+                }
+                alt_target = if dive_started {
+                    let tau = t - t_cd;
+                    let eased = tau - 3.0 * (1.0 - (-tau / 3.0).exp());
+                    s_dive0 * (-zr * eased.max(0.0)).exp()
+                } else {
+                    // ease from wherever the approach left us to the cruising altitude
+                    let u = smoothstep(t_bc, t_bc + 5.0, t).max(if from_view { 1.0 } else { 0.0 });
+                    (glide_alt0.ln() + (alt_near.ln() - glide_alt0.ln()) * u).exp()
+                };
+                w_d = w_dive;
+                cav_eff = 0.15 * w_surf + a.cavity * w_dive;
+                speed_scale = ramp;
+            }
 
             // two normals: the local one (nearest wall) drives the altitude hold; a steadied "up"
             // (blend of the radial direction from the object centre and a coarse local normal,
@@ -643,7 +820,7 @@ fn main() {
             let n_local = pl.normal(pl.v, 0.05 * alt);
             let n_coarse = pl.normal(pl.v, 0.7 * alt);
             let radial = unit3(sub3(pl.v, pl.center3()));
-            let wr = 0.65 * (1.0 - w_dive) + 0.1;
+            let wr = 0.65 * (1.0 - w_d) + 0.1;
             let n_target = unit3(add3(mul3(radial, wr), mul3(n_coarse, 1.0 - wr)));
             let kn = 1.0 - (-1.5 * dt).exp();
             n_smooth = unit3(add3(n_smooth, mul3(sub3(n_target, n_smooth), kn)));
@@ -652,12 +829,11 @@ fn main() {
             heading = unit3(sub3(heading, mul3(n, dot3(heading, n))));
             heading = rot3(heading, n, a.turn * wob[6].at(t) * dt);
             if fi % retarget_every == 0 {
-                let cav = 0.15 * w_surf + a.cavity * w_dive;
-                pl.retarget(s, cav);
+                pl.retarget(s, cav_eff);
             }
             let want = sub3(pl.dstar, mul3(n, dot3(pl.dstar, n)));
             if norm3(want) > 1e-6 {
-                let kb = 1.0 - (-a.steer * (0.5 + w_dive) * dt).exp();
+                let kb = 1.0 - (-a.steer * (0.5 + w_d) * dt).exp();
                 heading = unit3(add3(heading, mul3(sub3(unit3(want), heading), kb)));
             }
 
@@ -665,7 +841,7 @@ fn main() {
             let ka = 1.0 - (-2.0 * dt).exp();
             let mut p_new = add3(pl.v, mul3(n_local, (alt_target - alt) * ka));
             // forward motion, speed ∝ altitude so it reads the same at every depth
-            let speed = a.strafe * ramp * alt;
+            let speed = a.strafe * speed_scale * alt;
             // obstacle ahead: shorten the step and climb a little (the look direction stays level)
             let mut climb = 0.0;
             let mut step = mul3(heading, speed * dt);
@@ -701,9 +877,9 @@ fn main() {
             }
 
             // look forward and down, blended toward the detail target in the dive
-            let beta = (a.look_down + 15.0 * w_dive).to_radians();
+            let beta = (a.look_down + 15.0 * w_d).to_radians();
             let glide_dir = unit3(sub3(mul3(heading, beta.cos()), mul3(n, beta.sin())));
-            let target_dir = unit3(add3(mul3(glide_dir, 1.0 - 0.5 * w_dive), mul3(pl.dstar, 0.5 * w_dive)));
+            let target_dir = unit3(add3(mul3(glide_dir, 1.0 - 0.5 * w_d), mul3(pl.dstar, 0.5 * w_d)));
             let kl = 1.0 - (-1.2 * dt).exp();
             pl.lt = unit3(add3(pl.lt, mul3(sub3(target_dir, pl.lt), kl)));
             pl.l = unit3(add3(pl.l, mul3(sub3(pl.lt, pl.l), kl)));
