@@ -84,8 +84,15 @@ The tessabulb reaches the f32 precision floor around 1e-4, so keep its dives to 
 To start from a view you like: in the app (hyperbulb or tessabulb, 3D) press **Camera → Save view for
 flythrough**, then add `--view view.txt` (starts at the surface flight: phases default to 0,0,10,40).
 
-Iterations grow with depth (`--iters`, `--iters-per-decade`). Zoom is limited to ~4 decades below the
-surface-flight altitude by f32 precision (detail starts to smear beyond that).
+Iterations grow with depth (`--iters`, `--iters-per-decade`).
+
+**Precision.** Bulbs with integer power can run in double-float (~48-bit) arithmetic on any GPU
+(`--precision auto|single|double`, app: 3D renderer → precision). The bulb powers are evaluated without
+trigonometry (Chebyshev polynomials of cosines taken from coordinates), so only +, ×, ÷, √ are needed.
+`auto` switches to double-float below altitude 3e-3; it is several times slower, so it only kicks in deep.
+
+Diagnostics: `FLY_CPU_AT=<frame>` also renders that frame on the CPU in f64 for comparison,
+`FLY_GREY=1` renders plain grey geometry, `--render-iters N` adds render-only iterations.
 
 Calm, deep tessabulb flight on an intermediate slice, no breathing, slowly cycling colours:
 

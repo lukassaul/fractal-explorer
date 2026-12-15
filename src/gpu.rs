@@ -68,7 +68,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
     // fractal pass
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("fractal"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("fractal.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(hyperjulia::FRACTAL_WGSL.into()),
     });
     let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("uniforms"),

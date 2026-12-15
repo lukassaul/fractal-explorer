@@ -56,6 +56,9 @@ options (defaults in brackets):
                       x–w, y–w, depth–w (an intermediate slice; e.g. 0,0,0.6) [0,0,0]
   --color-cycle R     slowly cycle the palette, cycles per second (e.g. 0.01) [0]
   --exposure E        brightness multiplier [1.6]
+  --precision P       auto | single | double. double = double-float (~48-bit) bulb iteration on the GPU,
+                      ~5-10x slower but keeps texture far below the f32 floor (~1e-4). auto switches
+                      to double below altitude 3e-3 [auto]
   --fudge F           ray step multiplier; lower = fewer artifacts, slower [0.9; tessabulb 0.7]
   --tessa             use the tessarine bulb instead of the hyperbulb
   --power N           bulb power [8]
@@ -65,6 +68,7 @@ options (defaults in brackets):
   --ss N              supersampling factor [1]
   --iters N           base iterations [12]
   --iters-per-decade N  extra iterations per decade of zoom [3]
+  --render-iters N    extra iterations for rendering only (the camera path is unchanged) [0]
   --shadows 0|1  --ao 0|1   lighting toggles [1, 1]
   --density X  --shift X     orbit-trap colouring [0.03, 0.0]
   --strip N           render each frame in strips of N rows, so no GPU job runs long enough to
@@ -99,6 +103,7 @@ struct Args {
     color_cycle: f64,
     exposure: f64,
     fudge: Option<f64>,
+    precision: String,
     tessa: bool,
     julia: Option<V4>,
     view: Option<String>,
@@ -106,6 +111,7 @@ struct Args {
     ss: u32,
     iters: f64,
     iters_per_decade: f64,
+    render_iters: f64,
     shadows: bool,
     ao: bool,
     density: f32,
@@ -142,6 +148,7 @@ fn parse_args() -> Args {
         color_cycle: 0.0,
         exposure: 1.6,
         fudge: None,
+        precision: "auto".into(),
         tessa: false,
         julia: None,
         view: None,
@@ -149,6 +156,7 @@ fn parse_args() -> Args {
         ss: 1,
         iters: 12.0,
         iters_per_decade: 3.0,
+        render_iters: 0.0,
         shadows: true,
         ao: true,
         density: 0.03,
@@ -213,6 +221,7 @@ fn parse_args() -> Args {
             "--color-cycle" => a.color_cycle = num(&v),
             "--exposure" => a.exposure = num(&v),
             "--fudge" => a.fudge = Some(num(&v)),
+            "--precision" => a.precision = v,
             "--julia" => {
                 let c: Vec<f64> = v.split(',').map(num).collect();
                 a.julia = Some([c[0], c[1], c[2], c[3]]);
@@ -222,6 +231,7 @@ fn parse_args() -> Args {
             "--ss" => a.ss = num(&v) as u32,
             "--iters" => a.iters = num(&v),
             "--iters-per-decade" => a.iters_per_decade = num(&v),
+            "--render-iters" => a.render_iters = num(&v),
             "--shadows" => a.shadows = num(&v) != 0.0,
             "--ao" => a.ao = num(&v) != 0.0,
             "--density" => a.density = num(&v) as f32,
@@ -913,7 +923,28 @@ fn main() {
         let depth = (alt_near / s_alt).log10().max(0.0);
         pl.bulb.max_iter = (a.iters + a.iters_per_decade * depth).round() as u32;
 
+        // diagnostic: FLY_CPU_AT=<frame> also renders that frame on the CPU in f64 (grey shading)
+        if std::env::var("FLY_CPU_AT").ok().and_then(|v| v.parse::<usize>().ok()) == Some(fi) {
+            let extra: u32 = std::env::var("FLY_CPU_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let mut pl2 = Planner { bulb: pl.bulb, frame: pl.frame, q: pl.q, v: pl.v, l: pl.l, lt: pl.lt, dstar: pl.dstar, up: pl.up, rng: Rng(1) };
+            pl2.bulb.max_iter += extra;
+            cpu_reference(&pl2, &a, &format!("cpu_f64_{fi:05}_it{extra}.ppm"));
+        }
         let mut u = uniforms(&pl, &a, rh, r4);
+        let integer_power = (pl.bulb.power - pl.bulb.power.round()).abs() < 1e-9;
+        let hp = integer_power
+            && match a.precision.as_str() {
+                "double" => true,
+                "single" => false,
+                _ => s_alt.min(s) < 3e-3,
+            };
+        u.fx2[0] = hp as u32 as f32;
+        u.fx2[1] = 1.0; // df64 'one' (opaque to the shader optimiser)
+        if std::env::var("FLY_GREY").is_ok() {
+            u.color[2] = 1.0;
+            u.fx[2] = 0.0;
+            u.fx[3] = 0.0;
+        }
         u.color[0] = (a.shift as f64 + a.color_cycle * t).rem_euclid(1.0) as f32;
         let px = renderer.render(&u, a.strip * a.ss);
         let out = if a.ss > 1 { downsample(&px, rw, rh, a.ss) } else { px };
@@ -926,13 +957,14 @@ fn main() {
             let el = t_start.elapsed().as_secs_f64();
             let eta = el / (fi + 1) as f64 * (nframes - fi - 1) as f64;
             eprintln!(
-                "frame {:>5}/{}  t {:>5.1}s  {:<9}  altitude {:.3e}  iters {:>3}  {:.2} s/frame  ETA {:.0}s",
+                "frame {:>5}/{}  t {:>5.1}s  {:<9}  altitude {:.3e}  iters {:>3}{}  {:.2} s/frame  ETA {:.0}s",
                 fi + 1,
                 nframes,
                 t,
                 phase_name,
                 if surface_mode { s_alt } else { s },
                 pl.bulb.max_iter,
+                if hp { " df64" } else { "" },
                 el / (fi + 1) as f64,
                 eta
             );
@@ -961,14 +993,17 @@ fn uniforms(pl: &Planner, a: &Args, rh: u32, r4: f64) -> Uniforms {
     let f4 = |x: V4| x.map(|v| v as f32);
     let f3w = |x: V3, w: f32| [x[0] as f32, x[1] as f32, x[2] as f32, w];
     let b = &pl.bulb;
+    let (o_hi, o_lo) = hyperjulia::uniforms::split_hi_lo(pl.q);
     Uniforms {
-        origin: f4(pl.q),
+        origin: o_hi,
+        origin_lo: o_lo,
+        fx2: [0.0; 4],
         a1: f4(cols[0]),
         a2: f4(cols[1]),
         a3: f4(cols[2]),
         cparam: f4(b.c),
         bparam: [0.0; 4],
-        view: [a.w as f32 / a.h as f32, 1.5, b.max_iter as f32, b.kind.algebra_id()],
+        view: [a.w as f32 / a.h as f32, 1.5, (b.max_iter as f64 + a.render_iters) as f32, b.kind.algebra_id()],
         color: [a.shift, a.density, 4.0, 1.0],
         misc: [rh as f32, 3.0, 0.0, a.fudge.unwrap_or(if b.kind == BulbKind::Tessa { 0.7 } else { 0.9 }) as f32],
         cam_pos: f3w(pl.v, 1.0),
@@ -979,6 +1014,52 @@ fn uniforms(pl: &Planner, a: &Args, rh: u32, r4: f64) -> Uniforms {
         misc2: [0.0, 2.0, 0.0, a.exposure as f32],
         fx: [b.power as f32, b.mandel as u32 as f32, a.shadows as u32 as f32, a.ao as u32 as f32],
     }
+}
+
+/// Reference render in f64 on the CPU: same camera, sphere tracing with the CPU DE,
+/// grey diffuse shading. Used to tell f32 precision loss apart from genuine smoothness.
+fn cpu_reference(pl: &Planner, a: &Args, path: &str) {
+    let (w, h) = (a.w, a.h);
+    let right = unit3(cross3(pl.l, pl.up));
+    let up = cross3(right, pl.l);
+    let tf = (25f64).to_radians().tan();
+    let lgt = unit3(add3(add3(mul3(up, 0.7), mul3(pl.l, -0.5)), mul3(right, 0.4)));
+    let pix = 2.0 * tf / h as f64;
+    let mut img = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let sx = (2.0 * (x as f64 + 0.5) / w as f64 - 1.0) * w as f64 / h as f64;
+            let sy = 1.0 - 2.0 * (y as f64 + 0.5) / h as f64;
+            let rd = unit3(add3(pl.l, mul3(add3(mul3(right, sx), mul3(up, sy)), tf)));
+            let mut t = 0.0;
+            let mut hit = false;
+            for _ in 0..800 {
+                let d = pl.de3(add3(pl.v, mul3(rd, t)));
+                if d < pix * t.max(1e-12) {
+                    hit = true;
+                    break;
+                }
+                t += d * 0.9;
+                if t > 50.0 * norm3(pl.v).max(1e-6) {
+                    break;
+                }
+            }
+            let g = if hit {
+                let p = add3(pl.v, mul3(rd, t));
+                let mut n = pl.normal(p, 1.5 * pix * t);
+                if dot3(n, rd) > 0.0 {
+                    n = mul3(n, -1.0);
+                }
+                (0.15 + 0.85 * dot3(n, lgt).max(0.0)) * 0.8
+            } else {
+                0.05
+            };
+            let v = (g.clamp(0.0, 1.0) * 255.0) as u8;
+            let i = ((y * w + x) * 4) as usize;
+            img[i..i + 3].copy_from_slice(&[v, v, v]);
+        }
+    }
+    write_ppm(path, &img, w, h);
 }
 
 fn downsample(px: &[u8], w: u32, h: u32, ss: u32) -> Vec<u8> {

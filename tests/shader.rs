@@ -7,7 +7,7 @@ fn validate(src: &str) {
 
 #[test]
 fn fractal_wgsl_validates() {
-    validate(include_str!("../src/fractal.wgsl"));
+    validate(hyperjulia::FRACTAL_WGSL);
 }
 
 #[test]

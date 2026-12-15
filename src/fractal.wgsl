@@ -38,6 +38,8 @@ struct U {
     bound: vec4f,     // bounding sphere center (slice coords), radius (<=0: empty)
     misc2: vec4f,     // clip on, clip axis, clip offset, exposure (3D; 0 = 1)
     fx: vec4f,        // bulb power, bulb mandel mode, soft shadows on, ambient occlusion on
+    origin_lo: vec4f, // low part of the origin (origin + origin_lo = f64 origin), for df64
+    fx2: vec4f,       // high precision (df64) bulbs on, -, -, -
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -264,9 +266,11 @@ fn orbit_tbulb(p: vec4f, maxit: i32) -> Orbit {
 }
 
 fn orbit_at(x: vec3f) -> Orbit {
-    let p = u.origin + x.x * u.a1 + x.y * u.a2 + x.z * u.a3;
     let maxit = i32(u.view.z);
     let alg = i32(u.view.w);
+    // high-precision path (src/df64.wgsl): integer-power bulbs in double-float arithmetic
+    if (alg >= 3 && u.fx2.x > 0.5) { return orbit_bulb_df(x, maxit); }
+    let p = u.origin + x.x * u.a1 + x.y * u.a2 + x.z * u.a3;
     if (alg == 0) { return orbit_c2(p, maxit); }
     if (alg == 1) { return orbit_quat(p, maxit); }
     if (alg == 2) { return orbit_tess(p, maxit); }
@@ -431,7 +435,8 @@ fn render3d(s: f32, t: f32) -> vec3f {
         steps = i + 1;
         o = orbit_at(ro + rd * tt);
         let d = de(o);
-        let eps = max(pix * tt, 1e-6) * eps_k;
+        // surface threshold = pixel footprint (relative floor only: absolute floors smoothed deep zooms)
+        let eps = max(pix * tt, 1e-20) * eps_k;
         if (d < eps) { hit = true; break; }
         t_out = tt;
         tt += d * fudge;
@@ -460,13 +465,13 @@ fn render3d(s: f32, t: f32) -> vec3f {
     for (var k = 0; k < 6; k++) {
         let mid = 0.5 * (lo + hi);
         let om = orbit_at(ro + rd * mid);
-        if (de(om) < max(pix * mid, 1e-6) * eps_k) { hi = mid; } else { lo = mid; }
+        if (de(om) < max(pix * mid, 1e-20) * eps_k) { hi = mid; } else { lo = mid; }
     }
     let ph = ro + rd * lo;
     let os = orbit_at(ph);
 
     // normal: analytic potential gradient where available, finite differences otherwise
-    let hpix = max(pix * lo * eps_k, 1e-5);
+    let hpix = max(pix * lo * eps_k, 1e-20);
     var n: vec3f;
     if (i32(u.view.w) >= 3 || length(os.g) < 1e-20) {
         n = fd_normal(ph, 1.5 * hpix);  // a few pixels wide: f32 finite differences get noisy below that

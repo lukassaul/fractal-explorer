@@ -19,5 +19,14 @@ pub struct Uniforms {
     pub bound: [f32; 4],     // sphere center (slice coords), radius
     pub misc2: [f32; 4],     // clip on, clip axis, clip offset, -
     pub fx: [f32; 4],        // bulb power, bulb mandel mode, soft shadows, ambient occlusion
+    pub origin_lo: [f32; 4], // origin - f32(origin): low part for double-float bulbs
+    pub fx2: [f32; 4],       // high-precision (df64) bulbs on, -, -, -
+}
+
+/// Split f64 values into (hi, lo) f32 pairs.
+pub fn split_hi_lo(v: [f64; 4]) -> ([f32; 4], [f32; 4]) {
+    let hi = v.map(|x| x as f32);
+    let lo = std::array::from_fn(|k| (v[k] - hi[k] as f64) as f32);
+    (hi, lo)
 }
 

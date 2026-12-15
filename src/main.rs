@@ -121,6 +121,8 @@ struct App {
     shadows: bool,
     ao: bool,
     exposure: f32,
+    /// 0 = single precision, 1 = auto (double-float when zoomed in), 2 = always double-float
+    precision: u32,
     clip_on: bool,
     clip_axis: u32,
     clip_offset: f32,
@@ -183,6 +185,7 @@ impl App {
             shadows: false,
             ao: true,
             exposure: 1.4,
+            precision: 1,
             clip_on: false,
             clip_axis: 2,
             clip_offset: 0.0,
@@ -569,8 +572,22 @@ impl App {
             None => [0.0, 0.0, 0.0, -1.0],
         };
 
+        let (o_hi, o_lo) = hyperjulia::uniforms::split_hi_lo(self.origin);
+        let integer_power = (self.power - self.power.round()).abs() < 1e-6;
+        let hp = self.algebra.is_bulb()
+            && integer_power
+            && match self.precision {
+                0 => false,
+                2 => true,
+                _ => match self.dim {
+                    Dim::D3 => self.cam.dist < 0.02,
+                    Dim::D2 => self.scale < 1e-3,
+                },
+            };
         Uniforms {
-            origin: f4(self.origin),
+            origin: o_hi,
+            origin_lo: o_lo,
+            fx2: [hp as u32 as f32, 1.0, 0.0, 0.0],
             a1: f4(a[0]),
             a2: f4(a[1]),
             a3: f4(a[2]),
@@ -880,6 +897,15 @@ impl App {
                         .text("level set λ (G = λ)"),
                 );
                 ui.add(egui::Slider::new(&mut self.exposure, 0.3..=4.0).logarithmic(true).text("exposure"));
+                ui.add_enabled_ui(self.algebra.is_bulb(), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("precision");
+                        ui.selectable_value(&mut self.precision, 0, "single");
+                        ui.selectable_value(&mut self.precision, 1, "auto");
+                        ui.selectable_value(&mut self.precision, 2, "double")
+                            .on_hover_text("double-float bulb iteration: keeps texture deep down, ~5-10x slower; integer powers only");
+                    });
+                });
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.shadows, "soft shadows");
                     ui.checkbox(&mut self.ao, "ambient occlusion");
