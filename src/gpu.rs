@@ -4,8 +4,8 @@
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 
-/// Rows per GPU submission when drawing the fractal (see `prepare`).
-const STRIP_ROWS: u32 = 96;
+/// Target GPU time per submitted tile in the app (see `prepare`).
+const TILE_BUDGET_MS: f64 = 25.0;
 
 pub const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -25,6 +25,7 @@ pub struct GpuResources {
     blit_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     target: Option<Target>,
+    px_per_ms: f64,
 }
 
 fn fullscreen_pipeline(
@@ -138,6 +139,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         blit_bgl,
         sampler,
         target: None,
+        px_per_ms: 500.0,
     });
 }
 
@@ -181,17 +183,19 @@ impl egui_wgpu::CallbackTrait for FractalCallback {
             r.target = Some(Target { size: self.size, view, blit_bg });
         }
 
-        // Draw the fractal in horizontal strips, each submitted and finished separately, so no
-        // single GPU job runs long enough to trip the driver watchdog (amdgpu resets the device
-        // after ~10 s, which egui then reports as a failed staging buffer).
+        // Draw the fractal in tiles sized from measured throughput (~TILE_BUDGET_MS each), each
+        // submitted and finished separately: no single GPU job runs long enough to freeze the
+        // desktop or trip the driver watchdog on integrated GPUs.
         let _ = encoder;
-        let target = r.target.as_ref().unwrap();
         let (w, h) = self.size;
-        let strip = STRIP_ROWS.min(h);
-        let mut y0 = 0;
+        let (mut x0, mut y0) = (0u32, 0u32);
+        let mut first = true;
         while y0 < h {
-            let rows = strip.min(h - y0);
-            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fractal strip") });
+            let budget_px = (r.px_per_ms * TILE_BUDGET_MS).max(64.0) as u32;
+            let (tw, th) = if budget_px >= w { (w - x0, (budget_px / w).clamp(1, h - y0)) } else { (budget_px.min(w - x0), 1) };
+            let t0 = std::time::Instant::now();
+            let target = r.target.as_ref().unwrap();
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fractal tile") });
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("fractal pass"),
@@ -200,7 +204,7 @@ impl egui_wgpu::CallbackTrait for FractalCallback {
                         resolve_target: None,
                         depth_slice: None,
                         ops: wgpu::Operations {
-                            load: if y0 == 0 { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
+                            load: if first { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -208,14 +212,19 @@ impl egui_wgpu::CallbackTrait for FractalCallback {
                 });
                 pass.set_pipeline(&r.pipeline);
                 pass.set_bind_group(0, &r.bind_group, &[]);
-                pass.set_scissor_rect(0, y0, w, rows);
+                pass.set_scissor_rect(x0, y0, tw, th);
                 pass.draw(0..3, 0..1);
             }
             queue.submit([enc.finish()]);
-            if h > strip {
-                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            first = false;
+            let dt = t0.elapsed().as_secs_f64() * 1e3;
+            r.px_per_ms = 0.6 * r.px_per_ms + 0.4 * ((tw * th) as f64 / dt.max(0.05));
+            x0 += tw;
+            if x0 >= w {
+                x0 = 0;
+                y0 += th;
             }
-            y0 += rows;
         }
         Vec::new()
     }

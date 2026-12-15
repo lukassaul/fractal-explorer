@@ -185,7 +185,7 @@ impl App {
             shadows: false,
             ao: true,
             exposure: 1.4,
-            precision: 1,
+            precision: 0,
             clip_on: false,
             clip_axis: 2,
             clip_offset: 0.0,

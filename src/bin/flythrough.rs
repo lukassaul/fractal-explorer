@@ -71,8 +71,9 @@ options (defaults in brackets):
   --render-iters N    extra iterations for rendering only (the camera path is unchanged) [0]
   --shadows 0|1  --ao 0|1   lighting toggles [1, 1]
   --density X  --shift X     orbit-trap colouring [0.03, 0.0]
-  --strip N           render each frame in strips of N rows, so no GPU job runs long enough to
-                      trip the driver watchdog (device lost) [32]
+  --gpu-budget MS     target GPU time per submitted tile; smaller keeps the desktop responsive [40]
+  --gpu-duty F        fraction of GPU time the renderer may use; it pauses between tiles so the
+                      desktop can draw (integrated GPUs freeze otherwise) [0.8]
   --frames DIR        write PPM frames to DIR instead of piping to ffmpeg
 ";
 
@@ -117,7 +118,8 @@ struct Args {
     density: f32,
     shift: f32,
     frames: Option<String>,
-    strip: u32,
+    gpu_budget: f64,
+    gpu_duty: f64,
 }
 
 fn parse_args() -> Args {
@@ -162,7 +164,8 @@ fn parse_args() -> Args {
         density: 0.03,
         shift: 0.0,
         frames: None,
-        strip: 32,
+        gpu_budget: 40.0,
+        gpu_duty: 0.8,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -237,7 +240,8 @@ fn parse_args() -> Args {
             "--density" => a.density = num(&v) as f32,
             "--shift" => a.shift = num(&v) as f32,
             "--frames" => a.frames = Some(v),
-            "--strip" => a.strip = num(&v) as u32,
+            "--gpu-budget" => a.gpu_budget = num(&v),
+            "--gpu-duty" => a.gpu_duty = num(&v),
             _ => panic!("unknown option {k} (try --help)"),
         }
         i += 2;
@@ -946,7 +950,7 @@ fn main() {
             u.fx[3] = 0.0;
         }
         u.color[0] = (a.shift as f64 + a.color_cycle * t).rem_euclid(1.0) as f32;
-        let px = renderer.render(&u, a.strip * a.ss);
+        let px = renderer.render(&u, a.gpu_budget, a.gpu_duty);
         let out = if a.ss > 1 { downsample(&px, rw, rh, a.ss) } else { px };
         match &mut ff {
             Some(child) => child.stdin.as_mut().unwrap().write_all(&out).expect("ffmpeg pipe"),

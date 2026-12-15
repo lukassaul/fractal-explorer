@@ -101,6 +101,10 @@ Calm, deep tessabulb flight on an intermediate slice, no breathing, slowly cycli
 
 `--no-breathe` turns breathing off, `--still` also freezes the 4D slice tilt, `--exposure` sets brightness,
 `--fudge` lowers the ray step for fewer artifacts.
+
+GPU sharing: frames render in tiles sized to `--gpu-budget` ms (default 40) with pauses so the renderer uses at
+most `--gpu-duty` of the GPU (default 0.8). On integrated GPUs this keeps the desktop responsive; lower either
+value if the machine still stutters.
 Tips: `--ss 2` for supersampled final renders; `--seed N` for a different flight.
 
 ## Website

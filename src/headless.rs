@@ -16,6 +16,8 @@ pub struct Renderer {
     pub height: u32,
     padded_row: u32,
     pub adapter_name: String,
+    /// running estimate of GPU throughput (pixels per millisecond) for time-budgeted tiles
+    px_per_ms: std::cell::Cell<f64>,
 }
 
 impl Renderer {
@@ -86,20 +88,42 @@ impl Renderer {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Self { device, queue, pipeline, bind_group, ubuf, view, tex, readback, width, height, padded_row, adapter_name }
+        Self {
+            device,
+            queue,
+            pipeline,
+            bind_group,
+            ubuf,
+            view,
+            tex,
+            readback,
+            width,
+            height,
+            padded_row,
+            adapter_name,
+            px_per_ms: std::cell::Cell::new(500.0),
+        }
     }
 
     /// Render one frame; returns tightly packed RGBA8 rows (top row first).
     ///
-    /// The frame is drawn in horizontal strips of `strip_rows` rows, each submitted and waited on
-    /// separately. That keeps every GPU job short, so heavy frames don't trip the driver's
-    /// watchdog (on Linux amdgpu a job running ~10 s resets the GPU: "device lost").
-    pub fn render(&self, u: &Uniforms, strip_rows: u32) -> Vec<u8> {
+    /// GPU work is split into tiles sized from measured throughput so each submission takes about
+    /// `budget_ms`, and after each tile the thread pauses so the renderer uses at most `duty` of the
+    /// GPU. Integrated GPUs share the GPU with the desktop and cannot pre-empt a running draw, so
+    /// long or back-to-back jobs freeze the screen (and very long ones trip the driver watchdog).
+    pub fn render(&self, u: &Uniforms, budget_ms: f64, duty: f64) -> Vec<u8> {
         self.queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(u));
-        let strip = strip_rows.clamp(1, self.height);
-        let mut y0 = 0;
-        while y0 < self.height {
-            let rows = strip.min(self.height - y0);
+        let (w, h) = (self.width, self.height);
+        let (mut x0, mut y0) = (0u32, 0u32);
+        let mut first = true;
+        while y0 < h {
+            let budget_px = (self.px_per_ms.get() * budget_ms).max(64.0) as u32;
+            let (tw, th) = if budget_px >= w {
+                (w - x0, (budget_px / w).clamp(1, h - y0))
+            } else {
+                (budget_px.min(w - x0), 1)
+            };
+            let t0 = std::time::Instant::now();
             let mut enc = self.device.create_command_encoder(&Default::default());
             {
                 let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -109,7 +133,7 @@ impl Renderer {
                         resolve_target: None,
                         depth_slice: None,
                         ops: wgpu::Operations {
-                            load: if y0 == 0 { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
+                            load: if first { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -117,14 +141,25 @@ impl Renderer {
                 });
                 p.set_pipeline(&self.pipeline);
                 p.set_bind_group(0, &self.bind_group, &[]);
-                p.set_scissor_rect(0, y0, self.width, rows);
+                p.set_scissor_rect(x0, y0, tw, th);
                 p.draw(0..3, 0..1);
             }
             self.queue.submit([enc.finish()]);
             self.device.poll(wgpu::PollType::wait_indefinitely()).expect(
-                "GPU device lost. If this keeps happening, use a smaller --strip (e.g. 8), lower --size or --iters, or --shadows 0",
+                "GPU device lost. If this keeps happening, lower --gpu-budget, --size or --iters, or use --shadows 0",
             );
-            y0 += rows;
+            first = false;
+            let dt = t0.elapsed().as_secs_f64() * 1e3;
+            let rate = (tw * th) as f64 / dt.max(0.05);
+            self.px_per_ms.set(0.6 * self.px_per_ms.get() + 0.4 * rate);
+            if duty < 1.0 {
+                std::thread::sleep(std::time::Duration::from_secs_f64(dt * 1e-3 * (1.0 / duty.max(0.05) - 1.0)));
+            }
+            x0 += tw;
+            if x0 >= w {
+                x0 = 0;
+                y0 += th;
+            }
         }
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
